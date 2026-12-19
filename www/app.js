@@ -176,7 +176,7 @@ function Remote(sb) {
       if (OTP === 'none') { this.anon = true; return { skip: true }; }
       const { error } = await sb.auth.signInWithOtp({ phone: '+221' + tel, options: { channel: OTP === 'whatsapp' ? 'whatsapp' : 'sms' } });
       // 'auto' : tant que l'envoi de SMS n'est pas activé dans Supabase, on entre sans code
-      if (error && OTP === 'auto' && /provider|disabled|not enabled|unsupported|sms/i.test(error.message)) { this.anon = true; return { skip: true }; }
+      if (error && OTP === 'auto' && /provider|signups are disabled|not enabled|unsupported/i.test(error.message)) { this.anon = true; return { skip: true }; }
       if (error) throw error; return {};
     },
     async verify(tel, code) {
