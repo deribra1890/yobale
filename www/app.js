@@ -172,19 +172,22 @@ function Remote(sb) {
       return me || { __new: true, tel: String(session.user.phone || LS.get('tel', '')).slice(-9) };
     },
     async sendCode(tel) {
-      if (OTP === 'none') return { skip: true };
+      this.anon = false;
+      if (OTP === 'none') { this.anon = true; return { skip: true }; }
       const { error } = await sb.auth.signInWithOtp({ phone: '+221' + tel, options: { channel: OTP === 'whatsapp' ? 'whatsapp' : 'sms' } });
+      // 'auto' : tant que l'envoi de SMS n'est pas activé dans Supabase, on entre sans code
+      if (error && OTP === 'auto' && /provider|disabled|not enabled|unsupported|sms/i.test(error.message)) { this.anon = true; return { skip: true }; }
       if (error) throw error; return {};
     },
     async verify(tel, code) {
       LS.set('tel', tel);
-      if (OTP === 'none') { const { data: { session } } = await sb.auth.getSession(); if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; } }
+      if (OTP === 'none' || this.anon) { const { data: { session } } = await sb.auth.getSession(); if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; } }
       else { const { error } = await sb.auth.verifyOtp({ phone: '+221' + tel, token: code, type: 'sms' }); if (error) throw (/expired|invalid|token/i.test(error.message) ? new Error('bad') : error); }
       LS.del('out'); return this.session();
     },
     async createProfile(p) { const { data: { user } } = await sb.auth.getUser(); const { verif, verif_note, is_admin, ...rest } = p; return q(sb.from('profiles').upsert({ ...rest, id: user.id }).select().single()); },
     async saveProfile(p) { return this.createProfile(p); },
-    async logout() { if (OTP === 'none') LS.set('out', 1); else await sb.auth.signOut(); },
+    async logout() { const { data: { user } } = await sb.auth.getUser(); if (!user || user.is_anonymous) LS.set('out', 1); else await sb.auth.signOut(); },
     profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats,verif').in('id', ids)) : [],
     async uploadDoc(kind, dataUrl) { const b = await (await fetch(dataUrl)).blob(); await q(sb.storage.from('pieces').upload(`${S.me.id}/${kind}.jpg`, b, { upsert: true, contentType: 'image/jpeg' })); },
     async docUrl(id, kind) { const { data } = await sb.storage.from('pieces').createSignedUrl(`${id}/${kind}.jpg`, 600); return data?.signedUrl || null; },
@@ -208,7 +211,7 @@ function Remote(sb) {
 }
 const loadScript = src => new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.head.append(s); });
 let DB = Local;
-const OTP = C.OTP_CHANNEL || 'sms';
+const OTP = C.OTP_CHANNEL || 'auto';
 async function initDB() {
   await restorePrefs();
   if (C.SUPABASE_URL && C.SUPABASE_ANON_KEY) {
@@ -235,6 +238,7 @@ const err = (n, m) => { $('#e' + n).textContent = m || ''; };
 function step(n) { ['step1', 'step2', 'step3'].forEach(s => $('#' + s).style.display = s === 'step' + n ? 'flex' : 'none'); }
 function codeErr(e) {
   const m = e?.message || '';
+  if (/anonymous/i.test(m)) return "Les inscriptions ne sont pas encore ouvertes sur le serveur. Réessayez plus tard.";
   if (/rate|too many|seconds/i.test(m)) return 'Trop de demandes. Patientez une minute puis réessayez.';
   if (/provider|sms|disabled|not enabled/i.test(m)) return "L'envoi des codes n'est pas encore activé sur le serveur (voir LISEZMOI, étape « Codes de sécurité »).";
   if (/fetch|network/i.test(m)) return 'Pas de connexion internet.';
