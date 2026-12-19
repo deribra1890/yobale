@@ -20,12 +20,27 @@ Ce dossier contient une vraie application mobile, construite avec Capacitor (gra
 Sur iPhone, il n'existe pas de moyen gratuit d'installer une application hors App Store pour le public.
 
 ## Étape 1 : la base de données partagée (Supabase, gratuit)
-Sans cette étape, l'application reste en **mode démo** : chaque téléphone garde ses données et affiche des conducteurs fictifs.
+Sans cette étape, l'application reste en **mode démo** : chaque téléphone garde ses données, le code s'affiche à l'écran et des conducteurs fictifs servent d'exemple. En démo, le numéro 77 000 00 00 a l'onglet admin « Vérifications ».
 1. Créez un compte sur supabase.com, puis « New project ».
 2. Ouvrez Authentication > Sign In / Providers et activez **Anonymous sign-ins**.
 3. Ouvrez SQL Editor, collez le contenu de `www/supabase.sql`, puis cliquez sur Run.
 4. Ouvrez Project Settings > API, puis copiez **Project URL** et la clé **anon public** dans `www/config.js`.
 5. Dans `SHARE_URL`, mettez le lien de votre page Facebook (il est utilisé dans les messages de partage).
+
+## Étape 1 bis : codes de sécurité par SMS ou WhatsApp
+L'inscription se fait une seule fois : numéro, code reçu, puis profil. Ensuite, l'utilisateur entre directement dans l'application, sans identifiant.
+L'envoi de codes est toujours payant (environ 0,05 $ par code avec Twilio Verify, plus le prix du SMS ou du message WhatsApp).
+1. Créez un compte sur twilio.com, puis un service **Verify**. Notez Account SID, Auth Token et Verify Service SID.
+2. Dans Supabase, ouvrez Authentication > Sign In / Providers > **Phone**. Activez-le, choisissez **Twilio Verify** et collez les 3 valeurs.
+3. Dans `www/config.js`, laissez `OTP_CHANNEL: 'sms'` ou mettez `'whatsapp'` (souvent moins cher au Sénégal, si vos utilisateurs ont WhatsApp).
+4. Pour tester sans payer : dans le même écran Phone, ajoutez des « Test phone numbers » avec un code fixe.
+
+## Étape 1 ter : vérification des pros
+- Avant son premier trajet, le pro doit photographier son **permis**, sa **carte grise** et une **photo d'identité**. Sans ces 3 photos, il ne peut pas publier de trajet (contrôlé aussi par le serveur).
+- Les photos sont stockées dans un dossier privé : seuls le pro et les admins peuvent les voir.
+- Pour devenir admin, exécutez une fois dans SQL Editor : `update public.profiles set is_admin = true where tel = '77XXXXXXX';` (votre numéro). L'onglet **Vérifications** apparaît alors dans votre application : vous validez ou refusez chaque pro, qui reçoit le badge « Vérifié ».
+- Par défaut, un pro peut rouler dès l'envoi de ses pièces. Pour exiger votre validation avant tout trajet : `REQUIRE_VALIDATION: true` dans `config.js`, et dans `supabase.sql` remplacez `('soumis','valide')` par `('valide')`.
+- Ces documents sont des données personnelles : renseignez-vous auprès de la CDP (Commission de protection des données personnelles du Sénégal) sur la déclaration à faire.
 
 ## Étape 2 : fabriquer l'application Android (gratuit, depuis le téléphone)
 1. Créez un compte sur github.com, puis un dépôt `yobale` (« Public » pour avoir les minutes de compilation gratuites).

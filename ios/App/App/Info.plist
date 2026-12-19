@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Yobalé utilise l'appareil photo pour scanner le permis, la carte grise et la photo d'identité des pros.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Yobalé peut utiliser une photo de vos pièces déjà enregistrée.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Yobalé n'enregistre pas de photo dans votre galerie.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>Yobalé utilise votre position pour trouver les pros qui passent près de vous et pour montrer votre trajet à vos passagers.</string>
 	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>

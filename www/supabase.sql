@@ -10,8 +10,15 @@ create table if not exists public.profiles (
   role text not null check (role in ('user','pro')),
   vehicle text, plate text,
   seats int check (seats between 1 and 20),
+  verif text not null default 'aucun' check (verif in ('aucun','soumis','valide','refuse')),
+  verif_note text,
+  is_admin boolean not null default false,
   created_at timestamptz default now()
 );
+-- (projet déjà créé avec l'ancienne version : ajoute les colonnes manquantes)
+alter table public.profiles add column if not exists verif text not null default 'aucun';
+alter table public.profiles add column if not exists verif_note text;
+alter table public.profiles add column if not exists is_admin boolean not null default false;
 
 create table if not exists public.trips (
   id uuid primary key default gen_random_uuid(),
@@ -64,12 +71,16 @@ alter table public.bookings enable row level security;
 alter table public.ratings  enable row level security;
 
 create policy "profils lisibles" on public.profiles for select to authenticated using (true);
-create policy "creer mon profil" on public.profiles for insert to authenticated with check (id = auth.uid());
-create policy "modifier mon profil" on public.profiles for update to authenticated using (id = auth.uid()) with check (id = auth.uid());
+-- le numéro du profil doit être celui vérifié par le code SMS / WhatsApp
+create policy "creer mon profil" on public.profiles for insert to authenticated
+  with check (id = auth.uid() and (coalesce(auth.jwt()->>'phone','') = '' or right(auth.jwt()->>'phone', 9) = tel));
+create policy "modifier mon profil" on public.profiles for update to authenticated using (id = auth.uid())
+  with check (id = auth.uid() and (coalesce(auth.jwt()->>'phone','') = '' or right(auth.jwt()->>'phone', 9) = tel));
 
 create policy "trajets lisibles" on public.trips for select to authenticated using (true);
 create policy "le pro publie" on public.trips for insert to authenticated
-  with check (driver_id = auth.uid() and exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'pro'));
+  -- pièces obligatoires : remplacez ('soumis','valide') par ('valide') pour exiger la validation avant tout trajet
+  with check (driver_id = auth.uid() and exists (select 1 from public.profiles p where p.id = auth.uid() and p.role = 'pro' and p.verif in ('soumis','valide')));
 create policy "le pro modifie" on public.trips for update to authenticated
   using (driver_id = auth.uid()) with check (driver_id = auth.uid());
 
@@ -124,3 +135,69 @@ revoke all on function public.respond_booking(uuid, boolean) from public, anon;
 revoke all on function public.cancel_booking(uuid) from public, anon;
 grant execute on function public.respond_booking(uuid, boolean) to authenticated;
 grant execute on function public.cancel_booking(uuid) to authenticated;
+
+-- ===== Vérification des pros : permis, carte grise, photo d'identité =====
+create or replace function public.is_admin() returns boolean
+language sql stable security definer set search_path = public as $$
+  select coalesce((select is_admin from profiles where id = auth.uid()), false)
+$$;
+
+-- Un utilisateur ne peut pas se donner lui-même le statut « vérifié » ou « admin »
+create or replace function public.protect_profile() returns trigger
+language plpgsql set search_path = public as $$
+begin
+  if auth.uid() is null or current_setting('yobale.bypass', true) = '1' then return new; end if;
+  if tg_op = 'INSERT' then
+    new.verif := 'aucun'; new.verif_note := null; new.is_admin := false;
+  else
+    new.verif := old.verif; new.verif_note := old.verif_note; new.is_admin := old.is_admin;
+  end if;
+  return new;
+end $$;
+drop trigger if exists protect_profile on public.profiles;
+create trigger protect_profile before insert or update on public.profiles
+  for each row execute function public.protect_profile();
+
+-- Dossier privé « pieces » : chacun dépose ses photos dans son dossier, seuls lui et les admins les voient
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('pieces', 'pieces', false, 5242880, array['image/jpeg','image/png'])
+on conflict (id) do nothing;
+create policy "pieces ajout" on storage.objects for insert to authenticated
+  with check (bucket_id = 'pieces' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "pieces remplacement" on storage.objects for update to authenticated
+  using (bucket_id = 'pieces' and (storage.foldername(name))[1] = auth.uid()::text)
+  with check (bucket_id = 'pieces' and (storage.foldername(name))[1] = auth.uid()::text);
+create policy "pieces lecture" on storage.objects for select to authenticated
+  using (bucket_id = 'pieces' and ((storage.foldername(name))[1] = auth.uid()::text or public.is_admin()));
+
+-- Le pro envoie ses 3 pièces pour vérification
+create or replace function public.submit_docs() returns text
+language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  select count(distinct name) into n from storage.objects
+   where bucket_id = 'pieces' and name in (auth.uid()::text || '/permis.jpg', auth.uid()::text || '/carte_grise.jpg', auth.uid()::text || '/photo.jpg');
+  if n < 3 then raise exception 'Il manque une pièce'; end if;
+  perform set_config('yobale.bypass', '1', true);
+  update profiles set verif = 'soumis', verif_note = null where id = auth.uid() and role = 'pro';
+  return 'soumis';
+end $$;
+
+-- Un admin valide ou refuse les pièces d'un pro
+create or replace function public.set_verif(pro uuid, status text, note text default null) returns text
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.is_admin() then raise exception 'Non autorisé'; end if;
+  if status not in ('valide','refuse') then raise exception 'Statut invalide'; end if;
+  perform set_config('yobale.bypass', '1', true);
+  update profiles set verif = status, verif_note = note where id = pro;
+  return status;
+end $$;
+
+revoke all on function public.submit_docs() from public, anon;
+revoke all on function public.set_verif(uuid, text, text) from public, anon;
+grant execute on function public.submit_docs() to authenticated;
+grant execute on function public.set_verif(uuid, text, text) to authenticated;
+
+-- Pour devenir admin (une seule fois, remplacez le numéro) :
+-- update public.profiles set is_admin = true where tel = '771234567';

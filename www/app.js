@@ -82,16 +82,40 @@ async function reverse(lat, lng) {
 const MEMO = {};
 const LS = {
   get(k, d) { try { const v = localStorage.getItem('yb_' + k); if (v != null) return JSON.parse(v); } catch (e) { } return MEMO[k] ?? d; },
-  set(k, v) { MEMO[k] = v; try { localStorage.setItem('yb_' + k, JSON.stringify(v)); } catch (e) { } },
-  del(k) { delete MEMO[k]; try { localStorage.removeItem('yb_' + k); } catch (e) { } }
+  set(k, v) { MEMO[k] = v; const s = JSON.stringify(v); try { localStorage.setItem('yb_' + k, s); } catch (e) { } Pref()?.set({ key: 'yb_' + k, value: s }).catch(() => { }); },
+  del(k) { delete MEMO[k]; try { localStorage.removeItem('yb_' + k); } catch (e) { } Pref()?.remove({ key: 'yb_' + k }).catch(() => { }); }
 };
+// Sur le téléphone, tout est aussi gardé dans le stockage natif : l'utilisateur reste connecté
+function Pref() { return NATIVE ? window.Capacitor.Plugins?.Preferences : null; }
+async function restorePrefs() {
+  const P = Pref(); if (!P) return;
+  try {
+    const { keys } = await P.keys();
+    for (const k of keys) if (k.startsWith('yb_')) {
+      const { value } = await P.get({ key: k }); if (value == null) continue;
+      try { if (localStorage.getItem(k) == null) localStorage.setItem(k, value); } catch (e) { MEMO[k.slice(3)] = JSON.parse(value); }
+    }
+  } catch (e) { }
+}
+const prefStorage = { getItem: async k => (await Pref().get({ key: k })).value, setItem: (k, v) => Pref().set({ key: k, value: v }), removeItem: k => Pref().remove({ key: k }) };
 const nowIso = () => new Date().toISOString();
 const Local = {
   online: false,
   async session() { return LS.get('me', null); },
-  async login(p) { const ps = LS.get('profiles', []); const ex = ps.find(x => x.tel === p.tel && x.role === p.role); const me = { ...(ex || { id: uid(), created_at: nowIso() }), ...p }; LS.set('profiles', [...ps.filter(x => x.id !== me.id), me]); LS.set('me', me); return me; },
-  async saveProfile(p) { return this.login(p); },
+  async sendCode(tel) { const code = String(Math.floor(100000 + Math.random() * 900000)); MEMO.otp = { tel, code, exp: Date.now() + 5 * 60e3 }; return { demo: code }; },
+  async verify(tel, code) {
+    const o = MEMO.otp; if (!o || o.tel !== tel || o.code !== code || Date.now() > o.exp) throw new Error('bad');
+    MEMO.otp = null; const me = LS.get('profiles', []).find(p => p.tel === tel && !p.demo) || null;
+    if (me) LS.set('me', me); return me || { __new: true, tel };
+  },
+  async createProfile(p) { const ps = LS.get('profiles', []); const ex = ps.find(x => x.tel === p.tel && !x.demo); const me = { verif: 'aucun', ...(ex || { id: uid(), created_at: nowIso() }), ...p }; LS.set('profiles', [...ps.filter(x => x.id !== me.id), me]); LS.set('me', me); return me; },
+  async saveProfile(p) { return this.createProfile(p); },
   async logout() { LS.del('me'); },
+  async uploadDoc(kind, dataUrl) { LS.set(`doc_${S.me.id}_${kind}`, dataUrl); },
+  async docUrl(id, kind) { return LS.get(`doc_${id}_${kind}`, null); },
+  async submitDocs() { if (DOCS.some(([k]) => !LS.get(`doc_${S.me.id}_${k}`, null))) throw new Error('Il manque une pièce.'); return this.createProfile({ ...S.me, verif: 'soumis', verif_note: null }); },
+  async pendingVerifs() { return LS.get('profiles', []).filter(p => p.role === 'pro' && p.verif === 'soumis'); },
+  async setVerif(id, status, note) { const ps = LS.get('profiles', []), x = ps.find(p => p.id === id); if (x) { x.verif = status; x.verif_note = note || null; LS.set('profiles', ps); } },
   async profiles(ids) { return LS.get('profiles', []).filter(p => ids.includes(p.id)); },
   async openTrips() { const lim = Date.now() - 30 * 60e3; return LS.get('trips', []).filter(t => t.status === 'en_cours' || (t.status === 'publie' && new Date(t.depart_at) > lim)); },
   async myTrips(id) { return LS.get('trips', []).filter(t => t.driver_id === id).sort((a, b) => new Date(b.depart_at) - new Date(a.depart_at)).slice(0, 30); },
@@ -141,15 +165,32 @@ function Remote(sb) {
   const q = async p => { const { data, error } = await p; if (error) throw error; return data; };
   return {
     online: true,
-    async session() { if (LS.get('out', 0)) return null; const { data: { session } } = await sb.auth.getSession(); if (!session) return null; return q(sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle()); },
-    async login(p) {
-      let { data: { session } } = await sb.auth.getSession();
-      if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; session = r.data.session; }
-      LS.del('out'); return q(sb.from('profiles').upsert({ ...p, id: session.user.id }).select().single());
+    async session() {
+      if (LS.get('out', 0)) return null;
+      const { data: { session } } = await sb.auth.getSession(); if (!session) return null;
+      const me = await q(sb.from('profiles').select('*').eq('id', session.user.id).maybeSingle());
+      return me || { __new: true, tel: String(session.user.phone || LS.get('tel', '')).slice(-9) };
     },
-    async saveProfile(p) { return this.login(p); },
-    async logout() { LS.set('out', 1); }, // garde la session anonyme pour retrouver le compte sur ce téléphone
-    profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats').in('id', ids)) : [],
+    async sendCode(tel) {
+      if (OTP === 'none') return { skip: true };
+      const { error } = await sb.auth.signInWithOtp({ phone: '+221' + tel, options: { channel: OTP === 'whatsapp' ? 'whatsapp' : 'sms' } });
+      if (error) throw error; return {};
+    },
+    async verify(tel, code) {
+      LS.set('tel', tel);
+      if (OTP === 'none') { const { data: { session } } = await sb.auth.getSession(); if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; } }
+      else { const { error } = await sb.auth.verifyOtp({ phone: '+221' + tel, token: code, type: 'sms' }); if (error) throw (/expired|invalid|token/i.test(error.message) ? new Error('bad') : error); }
+      LS.del('out'); return this.session();
+    },
+    async createProfile(p) { const { data: { user } } = await sb.auth.getUser(); const { verif, verif_note, is_admin, ...rest } = p; return q(sb.from('profiles').upsert({ ...rest, id: user.id }).select().single()); },
+    async saveProfile(p) { return this.createProfile(p); },
+    async logout() { if (OTP === 'none') LS.set('out', 1); else await sb.auth.signOut(); },
+    profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats,verif').in('id', ids)) : [],
+    async uploadDoc(kind, dataUrl) { const b = await (await fetch(dataUrl)).blob(); await q(sb.storage.from('pieces').upload(`${S.me.id}/${kind}.jpg`, b, { upsert: true, contentType: 'image/jpeg' })); },
+    async docUrl(id, kind) { const { data } = await sb.storage.from('pieces').createSignedUrl(`${id}/${kind}.jpg`, 600); return data?.signedUrl || null; },
+    async submitDocs() { await q(sb.rpc('submit_docs')); return this.session(); },
+    pendingVerifs: () => q(sb.from('profiles').select('*').eq('role', 'pro').eq('verif', 'soumis').order('created_at')),
+    setVerif: (id, status, note) => q(sb.rpc('set_verif', { pro: id, status, note: note || null })),
     openTrips: () => q(sb.from('trips').select('*').or(`and(status.eq.publie,depart_at.gte.${new Date(Date.now() - 30 * 60e3).toISOString()}),status.eq.en_cours`).limit(500)),
     myTrips: id => q(sb.from('trips').select('*').eq('driver_id', id).order('depart_at', { ascending: false }).limit(30)),
     trip: id => q(sb.from('trips').select('*').eq('id', id).single()),
@@ -167,9 +208,15 @@ function Remote(sb) {
 }
 const loadScript = src => new Promise((ok, ko) => { const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = ko; document.head.append(s); });
 let DB = Local;
+const OTP = C.OTP_CHANNEL || 'sms';
 async function initDB() {
+  await restorePrefs();
   if (C.SUPABASE_URL && C.SUPABASE_ANON_KEY) {
-    try { await loadScript('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js'); DB = Remote(window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY)); return; }
+    try {
+      if (!window.supabase) await loadScript('lib/supabase.js');
+      DB = Remote(window.supabase.createClient(C.SUPABASE_URL, C.SUPABASE_ANON_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, ...(Pref() ? { storage: prefStorage } : {}) } }));
+      return;
+    }
     catch (e) { console.warn(e); toast('Serveur indisponible : mode démo sur ce téléphone.'); }
   }
   seed();
@@ -179,30 +226,80 @@ async function initDB() {
 const S = { me: null, from: LS.get('from', null), to: LS.get('to', null), pick: null, routes: null, ri: 0, form: null, view: null, arg: null, matches: [] };
 let map, lay, pl, watchId = null, lastSent = 0, pollT, snap = {}, installEvt = null;
 
-// ---------- connexion ----------
-let role = 'user', code;
+// ---------- connexion : numéro -> code de sécurité -> profil (une seule fois) ----------
+let role = 'user', authTel = '', resendAt = 0, resendT;
 $('#veh').innerHTML = CARS.map(c => `<option>${c}</option>`).join('');
 $('#pseats').innerHTML = [1, 2, 3, 4, 5, 6, 7, 8, 12, 15].map(n => `<option ${n === 3 ? 'selected' : ''}>${n}</option>`).join('');
 $$('.seg button').forEach(b => b.onclick = () => { $$('.seg button').forEach(x => x.classList.remove('on')); b.classList.add('on'); role = b.dataset.r; $('#proF').style.display = role === 'pro' ? 'flex' : 'none'; });
-const e1 = m => { $('#e1').textContent = m; };
-function readAuth() { return { tel: $('#tel').value.replace(/\D/g, '').replace(/^221/, ''), role, name: $('#name').value.trim(), vehicle: role === 'pro' ? $('#veh').value : null, plate: role === 'pro' ? $('#plate').value.trim().toUpperCase() : null, seats: role === 'pro' ? +$('#pseats').value : null }; }
+const err = (n, m) => { $('#e' + n).textContent = m || ''; };
+function step(n) { ['step1', 'step2', 'step3'].forEach(s => $('#' + s).style.display = s === 'step' + n ? 'flex' : 'none'); }
+function codeErr(e) {
+  const m = e?.message || '';
+  if (/rate|too many|seconds/i.test(m)) return 'Trop de demandes. Patientez une minute puis réessayez.';
+  if (/provider|sms|disabled|not enabled/i.test(m)) return "L'envoi des codes n'est pas encore activé sur le serveur (voir LISEZMOI, étape « Codes de sécurité »).";
+  if (/fetch|network/i.test(m)) return 'Pas de connexion internet.';
+  return m || 'Erreur, réessayez.';
+}
+function tickResend() {
+  clearInterval(resendT); const b = $('#resend');
+  const f = () => { const s = Math.ceil((resendAt - Date.now()) / 1000); b.disabled = s > 0; b.textContent = s > 0 ? `Renvoyer le code (${s} s)` : 'Renvoyer le code'; if (s <= 0) clearInterval(resendT); };
+  f(); resendT = setInterval(f, 1000);
+}
+async function sendCode() {
+  const r = await DB.sendCode(authTel);
+  if (r?.skip) return afterVerify(await DB.verify(authTel, ''));
+  $('#telShow').textContent = '+221 ' + telFmt(authTel);
+  $('#otpHint').textContent = r?.demo ? `Mode démo, aucun SMS envoyé. Votre code : ${r.demo}` : `Code envoyé par ${OTP === 'whatsapp' ? 'WhatsApp' : 'SMS'}. Il est valable quelques minutes.`;
+  $('#otp').value = ''; err(2); step(2); $('#otp').focus(); resendAt = Date.now() + 60e3; tickResend();
+}
 $('#sendOtp').onclick = async () => {
-  const p = readAuth();
-  if (!/^7[05678]\d{7}$/.test(p.tel)) return e1('Numéro sénégalais invalide (ex : 77 123 45 67).');
-  if (!p.name) return e1('Indiquez votre prénom et votre nom.');
-  if (role === 'pro' && !p.plate) return e1("Indiquez l'immatriculation du véhicule.");
-  e1('');
-  if (DB.online) return finishLogin();
-  code = String(1000 + Math.floor(Math.random() * 9000));
-  $('#otpHint').textContent = `Mode démo, aucun SMS envoyé. Votre code : ${code}`;
-  $('#step1').style.display = 'none'; $('#step2').style.display = 'flex'; $('#otp').focus();
-};
-$('#back').onclick = () => { $('#step2').style.display = 'none'; $('#step1').style.display = 'flex'; };
-$('#verify').onclick = () => { if ($('#otp').value !== code) return $('#e2').textContent = 'Code incorrect.'; $('#e2').textContent = ''; finishLogin(); };
-async function finishLogin() {
-  const b = $('#sendOtp'); b.disabled = true;
-  try { start(await DB.login(readAuth())); } catch (e) { e1('Connexion impossible : ' + (e.message || 'réessayez.')); }
+  const t = $('#tel').value.replace(/\D/g, '').replace(/^221/, '');
+  if (!/^7[05678]\d{7}$/.test(t)) return err(1, 'Numéro sénégalais invalide (ex : 77 123 45 67).');
+  err(1); authTel = t; const b = $('#sendOtp'); b.disabled = true;
+  try { await sendCode(); } catch (e) { err(1, codeErr(e)); }
   b.disabled = false;
+};
+$('#resend').onclick = async () => { try { await sendCode(); toast('Nouveau code envoyé.'); } catch (e) { err(2, codeErr(e)); } };
+$('#back').onclick = () => step(1);
+async function checkCode() {
+  const c = $('#otp').value.replace(/\D/g, ''); if (c.length < 6) return err(2, 'Entrez les 6 chiffres du code.');
+  const b = $('#verify'); b.disabled = true; err(2);
+  try { afterVerify(await DB.verify(authTel, c)); } catch (e) { err(2, e.message === 'bad' ? 'Code incorrect ou expiré.' : codeErr(e)); }
+  b.disabled = false;
+}
+$('#verify').onclick = checkCode;
+$('#otp').oninput = () => { if ($('#otp').value.replace(/\D/g, '').length === 6) checkCode(); };
+function afterVerify(me) { if (me && !me.__new) return start(me); authTel = me?.tel || authTel; step(3); $('#name').focus(); }
+$('#createP').onclick = async () => {
+  const p = { tel: authTel, role, name: $('#name').value.trim(), vehicle: role === 'pro' ? $('#veh').value : null, plate: role === 'pro' ? $('#plate').value.trim().toUpperCase() : null, seats: role === 'pro' ? +$('#pseats').value : null };
+  if (!p.name) return err(3, 'Indiquez votre prénom et votre nom.');
+  if (role === 'pro' && !p.plate) return err(3, "Indiquez l'immatriculation du véhicule.");
+  const b = $('#createP'); b.disabled = true; err(3);
+  try { start(await DB.createProfile(p)); } catch (e) { err(3, 'Enregistrement impossible : ' + codeErr(e)); }
+  b.disabled = false;
+};
+
+// ---------- pièces du pro : scan obligatoire avant le premier trajet ----------
+const DOCS = [['permis', 'Permis de conduire', 'Recto, à plat, bien éclairé et lisible.'], ['carte_grise', 'Carte grise', 'Le nom et l\'immatriculation doivent être lisibles.'], ['photo', "Photo d'identité", 'Selfie de face, visage dégagé, sans lunettes de soleil.']];
+const VERIF = { aucun: 'À faire', soumis: 'En cours de vérification', valide: 'Vérifié', refuse: 'Refusé' };
+const docsOk = me => ['soumis', 'valide'].includes(me?.verif) && !(C.REQUIRE_VALIDATION && me.verif !== 'valide');
+const isAdmin = me => !!(me?.is_admin || (!DB.online && (C.ADMIN_TELS || []).includes(me?.tel)));
+const vBadge = p => p?.verif === 'valide' ? ' <span class="badge vb">✓ Vérifié</span>' : '';
+function shrink(src, max, q) {
+  return new Promise((ok, ko) => { const im = new Image(); im.onload = () => { const s = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas'); c.width = Math.round(im.width * s); c.height = Math.round(im.height * s); c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); ok(c.toDataURL('image/jpeg', q)); }; im.onerror = () => ko(new Error('Image illisible')); im.src = src; });
+}
+function pickFile(front) {
+  return new Promise((ok, ko) => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.setAttribute('capture', front ? 'user' : 'environment'); i.onchange = () => { const f = i.files[0]; if (!f) return ko(new Error('annulé')); const r = new FileReader(); r.onload = () => ok(r.result); r.readAsDataURL(f); }; i.click(); });
+}
+async function capture(kind) {
+  const front = kind === 'photo', Cam = NATIVE && window.Capacitor.Plugins?.Camera;
+  let src;
+  if (Cam) {
+    const perm = await Cam.requestPermissions({ permissions: ['camera'] }).catch(() => ({}));
+    if (perm.camera === 'denied') throw new Error("Autorisez l'appareil photo dans les réglages du téléphone.");
+    src = (await Cam.getPhoto({ source: 'CAMERA', resultType: 'dataUrl', quality: 80, width: 1600, correctOrientation: true, saveToGallery: false, direction: front ? 'FRONT' : 'REAR' })).dataUrl;
+  } else src = await pickFile(front);
+  return shrink(src, 1400, .75);
 }
 
 // ---------- carte ----------
@@ -276,7 +373,8 @@ async function onMapClick(ll) {
 
 // ---------- interface ----------
 const TABS = { user: [['search', '⌕', 'Rechercher'], ['bookings', '▤', 'Réservations'], ['profile', '◉', 'Profil']], pro: [['newTrip', '+', 'Nouveau trajet'], ['myTrips', '▤', 'Mes trajets'], ['profile', '◉', 'Profil']] };
-const ROOT = { tripDetail: 'search', results: 'search', bookingDetail: 'bookings', tripManage: 'myTrips' };
+const ADMIN_TAB = ['admin', '✓', 'Vérifications'];
+const ROOT = { tripDetail: 'search', results: 'search', bookingDetail: 'bookings', tripManage: 'myTrips', verify: 'newTrip' };
 function sheet(h) { const s = $('#sheet'); s.innerHTML = '<div class="grab" id="grab" aria-label="Agrandir ou réduire"></div>' + h; s.classList.remove('min'); $('#grab').onclick = () => s.classList.toggle('min'); }
 function badge(v, n) { const b = $(`#nav [data-v="${v}"] .nb`); if (b) { b.textContent = n; b.hidden = !n; } }
 async function go(view, arg, quiet) {
@@ -343,7 +441,7 @@ const VIEWS = {
     ok.sort(byDate); near.sort(byDate); S.matches = [...ok, ...near];
     const drv = await profMap(S.matches.map(m => m.t.driver_id)); S.drv = drv;
     ok.forEach(m => routeLine(m.t.route, { weight: 4, opacity: .6 }));
-    const card = (m, i) => { const p = drv[m.t.driver_id]; return `<div class="item" data-i="${i}">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${stars(p)}</b><small>Vers ${esc(m.t.to_label)} · ${when(m.t.depart_at)}</small><small>${fcfa(m.t.price)} / place · ${m.t.seats_left} place(s) · montée à ${Math.round(m.a.d)} m</small></div></div>`; };
+    const card = (m, i) => { const p = drv[m.t.driver_id]; return `<div class="item" data-i="${i}">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${vBadge(p)}${stars(p)}</b><small>Vers ${esc(m.t.to_label)} · ${when(m.t.depart_at)}</small><small>${fcfa(m.t.price)} / place · ${m.t.seats_left} place(s) · montée à ${Math.round(m.a.d)} m</small></div></div>`; };
     sheet(`<h3>${ok.length ? ok.length + (ok.length > 1 ? ' pros passent' : ' pro passe') + ' par votre trajet' : 'Aucun pro sur votre trajet pour le moment'}</h3><div class="sub">${esc(S.from.label)} → ${esc(S.to.label)} · rayon ${R} m</div>
       ${ok.map(card).join('')}
       ${near.length ? `<h4>Un peu plus loin (moins de ${NEAR} m à pied)</h4>` + near.map((m, j) => card(m, ok.length + j)).join('') : ''}
@@ -362,7 +460,7 @@ const VIEWS = {
     L.polyline([m.b.pt, [S.to.lat, S.to.lng]], { color: '#555', dashArray: '4 6', weight: 2 }).addTo(lay);
     const mine = (await DB.myBookings(S.me.id)).find(b => b.trip_id === t.id && ['en_attente', 'acceptee'].includes(b.status));
     const max = Math.min(t.seats_left, 4);
-    sheet(`<div class="item" style="cursor:default">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${stars(p)}</b><small>${esc(p?.vehicle || 'Véhicule')} ${p?.plate ? '· ' + esc(p.plate) : ''}</small></div></div>
+    sheet(`<div class="item" style="cursor:default">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${vBadge(p)}${stars(p)}</b><small>${esc(p?.vehicle || 'Véhicule')} ${p?.plate ? '· ' + esc(p.plate) : ''}</small></div></div>
       <dl class="kv"><dt>Trajet</dt><dd>${esc(t.from_label)} → ${esc(t.to_label)}</dd><dt>Départ</dt><dd>${t.status === 'en_cours' ? 'Déjà en route' : when(t.depart_at)}</dd><dt>Prix</dt><dd><b>${fcfa(t.price)}</b> par place</dd><dt>Places libres</dt><dd>${t.seats_left}</dd><dt>Montée (M)</dt><dd>à ${Math.round(m.a.d)} m de votre départ</dd><dt>Descente (D)</dt><dd>à ${Math.round(m.b.d)} m de votre destination</dd>${t.note ? `<dt>Note</dt><dd>${esc(t.note)}</dd>` : ''}</dl>
       ${mine ? `<p>Vous avez déjà une réservation : ${stTag(mine.status)}</p><button class="sec" id="seeB" style="width:100%;margin-top:8px">Voir ma réservation</button>`
         : `<div class="row" style="align-items:end"><div class="fld" style="flex:0 0 100px"><label for="nb">Places</label><select id="nb">${Array.from({ length: max }, (_, k) => `<option>${k + 1}</option>`).join('')}</select></div><div class="fld"><button id="bk">Demander à réserver</button></div></div><p class="hint">Le pro confirme votre demande. Paiement en espèces ou Wave/Orange Money directement au conducteur.</p>`}
@@ -417,6 +515,7 @@ const VIEWS = {
 
   // ===== PRO =====
   newTrip() {
+    if (!docsOk(S.me)) return VIEWS.verify(true);
     sheet(`<h3>Publier un trajet</h3><div class="sub">Choisissez votre départ et votre destination : l'itinéraire est calculé avec OpenStreetMap. Les passagers à moins de ${R} m de votre parcours pourront réserver.</div>${fieldHTML('from', 'Départ', 'Ma position ou un lieu')}${fieldHTML('to', 'Destination', 'Où allez-vous ?')}<div id="routeBox"></div>`);
     bindFields(); drawPlaces();
     if (S.from && S.to) { if (S.routes) renderRouteForm(); else calcRoute(); }
@@ -460,6 +559,37 @@ const VIEWS = {
     if ($('#cx')) $('#cx').onclick = async () => { if (!await ask('Annuler ce trajet ? Vos passagers verront qu\'il est annulé.', 'Oui, annuler')) return; await DB.saveTrip({ id, status: 'annule' }); toast('Trajet annulé.'); go('myTrips'); };
   },
 
+  async verify(gate) {
+    const me = S.me, st = me.verif || 'aucun', urls = {};
+    await Promise.all(DOCS.map(async ([k]) => { urls[k] = await DB.docUrl(me.id, k).catch(() => null); }));
+    const all = DOCS.every(([k]) => urls[k]);
+    const intro = st === 'refuse' ? `<p class="err" style="margin-bottom:8px">Pièces refusées${me.verif_note ? ' : ' + esc(me.verif_note) : ''}. Refaites les photos concernées puis renvoyez.</p>`
+      : st === 'soumis' ? '<p class="hint" style="margin-bottom:8px">Vos pièces sont en cours de vérification. Vous pouvez déjà publier vos trajets.</p>'
+      : st === 'valide' ? '<p class="hint" style="margin-bottom:8px">Vos pièces sont vérifiées : les passagers voient le badge « Vérifié ».</p>'
+      : '<p class="hint" style="margin-bottom:8px">Pour la sécurité des passagers, ces 3 photos sont <b>obligatoires avant votre premier trajet</b>. Elles restent privées : seule l\'équipe Yobalé peut les voir.</p>';
+    sheet(`<h3>${gate ? 'Avant votre premier trajet' : 'Mes pièces'} <span class="st ${st === 'valide' ? 'acceptee' : st === 'refuse' ? 'refusee' : 'en_attente'}">${VERIF[st]}</span></h3>${intro}
+      ${DOCS.map(([k, l, h]) => `<div class="doc">${urls[k] ? `<img src="${esc(urls[k])}" alt="${l}">` : '<div class="ph">?</div>'}<div class="i"><b>${l}</b><small>${h}</small></div><button class="${urls[k] ? 'sec' : ''}" data-cap="${k}">${urls[k] ? 'Refaire' : 'Scanner'}</button></div>`).join('')}
+      ${st !== 'valide' ? `<button id="sendDocs" style="width:100%;margin-top:6px" ${all && st !== 'soumis' ? '' : 'disabled'}>${st === 'soumis' ? 'Envoyé, vérification en cours' : 'Envoyer pour vérification'}</button>` : ''}`);
+    $$('[data-cap]').forEach(b => b.onclick = async () => {
+      b.disabled = true; b.textContent = '…';
+      try { const img = await capture(b.dataset.cap); await DB.uploadDoc(b.dataset.cap, img); if (S.me.verif === 'valide' || S.me.verif === 'soumis') { S.me = await DB.submitDocs(); } toast('Photo enregistrée.'); }
+      catch (e) { if (!/annul|cancel/i.test(e.message || '')) toast('Photo non enregistrée : ' + (e.message || 'réessayez')); }
+      VIEWS.verify(gate);
+    });
+    if ($('#sendDocs')) $('#sendDocs').onclick = async () => { $('#sendDocs').disabled = true; try { S.me = await DB.submitDocs(); toast('Pièces envoyées. Vous pouvez publier votre premier trajet.'); go('newTrip'); } catch (e) { toast('Envoi impossible : ' + codeErr(e)); $('#sendDocs').disabled = false; } };
+  },
+  async admin() {
+    const ps = await DB.pendingVerifs();
+    sheet(`<h3>Pièces à vérifier (${ps.length})</h3><div class="sub">Comparez la photo, le permis et la carte grise avec le nom et l'immatriculation du pro.</div>
+      ${ps.length ? ps.map(p => `<div class="item" style="cursor:default;flex-wrap:wrap">${pic(p)}<div class="i"><b>${esc(p.name)}</b><small>+221 ${esc(telFmt(p.tel))} · ${esc(p.vehicle || '')} · ${esc(p.plate || '')}</small></div><div class="thumbs" data-p="${p.id}">${DOCS.map(([k, l]) => `<button class="th" data-k="${k}" aria-label="${l}"><span>${l}</span></button>`).join('')}</div><div class="acts" style="width:100%"><button class="danger" data-no="${p.id}">Refuser</button><button data-ok="${p.id}">Valider</button></div></div>`).join('') : '<p class="hint">Aucune pièce en attente.</p>'}`);
+    $$('.thumbs').forEach(async t => { for (const b of t.querySelectorAll('.th')) { const u = await DB.docUrl(t.dataset.p, b.dataset.k).catch(() => null); if (u) { const im = new Image(); im.src = u; im.alt = ''; b.prepend(im); b.onclick = () => modal(`<img src="${esc(u)}" alt="" style="width:100%;border-radius:12px"><button class="sec" id="cz" style="width:100%;margin-top:10px">Fermer</button>`) || ($('#cz').onclick = closeModal); } } });
+    $$('[data-ok]').forEach(b => b.onclick = async () => { await DB.setVerif(b.dataset.ok, 'valide'); toast('Pro validé.'); go('admin', null, true); });
+    $$('[data-no]').forEach(b => b.onclick = () => {
+      modal(`<h3>Motif du refus</h3><input id="why" maxlength="150" placeholder="Ex : permis illisible" style="margin:12px 0"><div class="acts"><button class="sec" id="wx">Retour</button><button class="danger" id="wok">Refuser</button></div>`);
+      $('#wx').onclick = closeModal; $('#wok').onclick = async () => { await DB.setVerif(b.dataset.no, 'refuse', $('#why').value.trim()); closeModal(); toast('Pro refusé.'); go('admin', null, true); };
+    });
+  },
+
   // ===== COMMUN =====
   async profile() {
     const me = S.me, r = (await profMap([me.id]))[me.id], pro = me.role === 'pro';
@@ -467,17 +597,19 @@ const VIEWS = {
       <div class="fld"><label for="pn">Prénom et nom</label><input id="pn" maxlength="60" value="${esc(me.name || '')}"></div>
       ${pro ? `<div class="fld"><label for="pv">Véhicule</label><select id="pv">${CARS.map(c => `<option ${c === me.vehicle ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="row"><div class="fld"><label for="pp">Immatriculation</label><input id="pp" maxlength="15" value="${esc(me.plate || '')}"></div><div class="fld"><label for="ps">Places</label><input id="ps" type="number" min="1" max="20" value="${me.seats || 3}"></div></div>` : ''}
       <button id="sv" style="width:100%">Enregistrer</button>
+      ${pro ? `<h4>Sécurité</h4><div class="item" id="myDocs">${pic({ name: '✓' })}<div class="i"><b>Mes pièces <span class="st ${me.verif === 'valide' ? 'acceptee' : me.verif === 'refuse' ? 'refusee' : 'en_attente'}">${VERIF[me.verif || 'aucun']}</span></b><small>Permis, carte grise, photo d'identité</small></div></div>` : ''}
       <h4>Partager Yobalé</h4><div class="acts"><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent('Essaie Yobalé, le covoiturage au Sénégal : ' + appUrl())}" target="_blank" rel="noopener">WhatsApp</a><a class="btn sec" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appUrl())}" target="_blank" rel="noopener">Facebook</a>${installEvt ? '<button id="inst">Installer l\'application</button>' : ''}</div>
       ${sos}
       <h4>Données</h4><p class="hint">${DB.online ? 'En ligne : vos trajets sont partagés avec tous les utilisateurs.' : 'Mode démo : les données restent sur ce téléphone. Les conducteurs « exemple » sont fictifs.'}</p>
-      <button class="sec" id="lo" style="width:100%;margin-top:12px">Se déconnecter / changer de compte</button>`);
+      <button class="ghost" id="lo" style="width:100%;margin-top:12px">Se déconnecter</button><p class="hint" style="text-align:center">Inutile en temps normal : vous restez connecté sur ce téléphone.</p>`);
+    if ($('#myDocs')) $('#myDocs').onclick = () => go('verify');
     $('#sv').onclick = async () => {
       const name = $('#pn').value.trim(); if (!name) return toast('Indiquez votre nom.');
       const p = { tel: me.tel, role: me.role, name, vehicle: pro ? $('#pv').value : null, plate: pro ? $('#pp').value.trim().toUpperCase() : null, seats: pro ? Math.max(1, Math.min(20, +$('#ps').value || 3)) : null };
-      try { S.me = await DB.saveProfile(p); toast('Profil enregistré.'); } catch (e) { toast('Erreur : ' + e.message); }
+      try { S.me = await DB.saveProfile({ ...me, ...p }); toast('Profil enregistré.'); } catch (e) { toast('Erreur : ' + e.message); }
     };
     if ($('#inst')) $('#inst').onclick = async () => { installEvt.prompt(); installEvt = null; };
-    $('#lo').onclick = async () => { await DB.logout(); stopLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); $('#step2').style.display = 'none'; $('#step1').style.display = 'flex'; };
+    $('#lo').onclick = async () => { await DB.logout(); stopLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); };
   }
 };
 
@@ -533,6 +665,10 @@ function stopLive() { geo.clear(watchId); watchId = null; }
 async function poll() {
   if (!S.me || document.hidden) return;
   try {
+    if (S.me.role === 'pro' || isAdmin(S.me)) {
+      const fresh = await DB.session();
+      if (fresh && !fresh.__new && fresh.verif !== S.me.verif) { S.me = fresh; toast(fresh.verif === 'valide' ? 'Vos pièces sont validées : badge « Vérifié » activé !' : fresh.verif === 'refuse' ? 'Pièces refusées : ouvrez Profil > Mes pièces.' : 'Statut des pièces mis à jour.'); if (S.view === 'newTrip' || S.view === 'verify') go(S.view); }
+    }
     if (S.me.role === 'pro') {
       const ts = (await DB.myTrips(S.me.id)).filter(t => ['publie', 'en_cours'].includes(t.status));
       const pend = (await DB.bookingsForTrips(ts.map(t => t.id))).filter(b => b.status === 'en_attente').length;
@@ -543,7 +679,7 @@ async function poll() {
       for (const b of bs) { const o = snap[b.id]; if (o && o !== b.status) { n++; toast(b.status === 'acceptee' ? 'Votre réservation est confirmée !' : b.status === 'refusee' ? 'Votre demande a été refusée. Essayez un autre pro.' : 'Réservation mise à jour.'); } snap[b.id] = b.status; }
       badge('bookings', bs.filter(b => b.status === 'acceptee' && b.created_at > new Date(Date.now() - 864e5).toISOString()).length);
     }
-    if (['myTrips', 'tripManage', 'bookings', 'bookingDetail'].includes(S.view) && !$('#modal.on') && !document.activeElement?.matches('input,select')) go(S.view, S.arg, true);
+    if (['myTrips', 'tripManage', 'bookings', 'bookingDetail', 'admin'].includes(S.view) && !$('#modal.on') && !document.activeElement?.matches('input,select')) go(S.view, S.arg, true);
   } catch (e) { }
 }
 
@@ -552,11 +688,13 @@ async function start(me) {
   S.me = me;
   $('#auth').classList.remove('on'); $('#home').classList.add('on');
   $('#modeChip').textContent = DB.online ? '' : 'démo';
-  $('#nav').innerHTML = TABS[me.role].map(([v, i, l]) => `<button data-v="${v}"><i>${i}</i>${l}<span class="nb" hidden></span></button>`).join('');
+  const tabs = [...TABS[me.role]]; if (isAdmin(me)) tabs.splice(2, 0, ADMIN_TAB);
+  $('#nav').innerHTML = tabs.map(([v, i, l]) => `<button data-v="${v}"><i>${i}</i>${l}<span class="nb" hidden></span></button>`).join('');
   $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.v));
   if (!map) initMap(); setTimeout(() => map.invalidateSize(), 50);
   if (me.role === 'pro') { const cur = (await DB.myTrips(me.id)).find(t => t.status === 'en_cours'); if (cur) startLive(cur.id); }
   go(me.role === 'pro' ? 'newTrip' : 'search');
+  LS.set('me', me);
   clearInterval(pollT); pollT = setInterval(poll, 15e3); poll();
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
@@ -566,6 +704,6 @@ if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') n
 (async () => {
   await initDB();
   $('#modeHint').textContent = DB.online ? '' : 'Mode démo : aucune vraie donnée partagée, des conducteurs fictifs servent d\'exemple.';
-  try { const me = await DB.session(); if (me) start(me); } catch (e) { }
+  try { const me = await DB.session(); if (me && me.__new) { authTel = me.tel; step(3); } else if (me) start(me); } catch (e) { }
 })();
 })();

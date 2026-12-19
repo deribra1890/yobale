@@ -8,6 +8,9 @@ window.YOBALE_CONFIG = {
   SUPABASE_ANON_KEY: '',   // clé "anon public" (Settings > API)
   SHARE_URL: '',           // lien partagé (page Facebook, Play Store…), ex : 'https://facebook.com/yobale'
   MAP_STYLE: 'https://tiles.openfreemap.org/styles/liberty', // style de carte (aussi : .../styles/bright ou .../styles/positron)
+  OTP_CHANNEL: 'sms',      // codes de sécurité : 'sms', 'whatsapp' (Twilio), ou 'none' pour tester sans code
+  REQUIRE_VALIDATION: false, // true = le pro attend la validation de ses pièces avant de publier
+  ADMIN_TELS: ['770000000'], // mode démo seulement : numéro qui voit l'onglet « Vérifications »
   RADIUS: 100,             // rayon de prise en charge, en mètres
   OSRM: 'https://router.project-osrm.org',          // calcul d'itinéraire (OpenStreetMap)
   NOMINATIM: 'https://nominatim.openstreetmap.org'  // recherche d'adresses (OpenStreetMap)

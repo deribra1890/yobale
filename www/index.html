@@ -65,28 +65,38 @@ h4{font-size:14px;margin:16px 0 8px;color:var(--mut)}
 #toast{position:absolute;left:16px;right:16px;top:calc(66px + var(--st));z-index:1100;background:var(--ink);color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;opacity:0;transform:translateY(-10px);transition:.25s;pointer-events:none}#toast.on{opacity:1;transform:none}
 .mk{width:28px;height:28px;border-radius:50%;color:#fff;font-weight:700;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 2px 6px #0005;font-size:13px}
 .car{width:32px;height:32px;border-radius:50%;background:#1e40af;border:3px solid #fff;box-shadow:0 0 0 6px #1e40af44}
+.doc{display:flex;gap:12px;align-items:center;border:1px solid #eee;border-radius:14px;padding:10px;margin-bottom:10px}.doc img,.doc .ph{width:70px;height:52px;object-fit:cover;border-radius:8px;background:#f1f1ee;flex:none;display:grid;place-items:center;color:var(--mut)}.doc .i{flex:1;font-size:14px}.doc small{display:block;color:var(--mut)}.doc button{flex:none;padding:10px 12px;font-size:14px}
+.badge.vb{background:var(--g);color:#fff}
+.thumbs{display:flex;gap:8px;width:100%;margin-top:10px}.th{flex:1;background:#f1f1ee;color:var(--mut);padding:0;border-radius:10px;overflow:hidden;font-size:11px;font-weight:500;min-height:64px;display:flex;flex-direction:column}.th img{width:100%;height:64px;object-fit:cover}.th span{padding:4px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style></head><body><div class="app">
 
 <section id="auth" class="screen on">
  <div><div class="brand">Yobalé</div><div class="tag">Trouvez quelqu'un qui va là où vous allez.</div></div>
  <div class="card" id="step1">
-  <div class="seg"><button class="on" data-r="user">Passager</button><button data-r="pro">Pro (conducteur)</button></div>
-  <label for="tel">Numéro de téléphone (identifiant)</label>
+  <b style="font-size:18px">Connexion ou inscription</b>
+  <label for="tel">Votre numéro de téléphone</label>
   <div class="phone"><span>+221</span><input id="tel" inputmode="numeric" maxlength="12" placeholder="77 123 45 67" autocomplete="tel-national"></div>
+  <div class="err" id="e1"></div><button id="sendOtp">Recevoir le code de sécurité</button>
+  <div class="hint" id="modeHint"></div>
+ </div>
+ <div class="card" id="step2" style="display:none">
+  <label for="otp">Code de sécurité envoyé au <b id="telShow"></b></label>
+  <input id="otp" inputmode="numeric" maxlength="6" placeholder="• • • • • •" autocomplete="one-time-code" style="font-size:24px;letter-spacing:8px;text-align:center">
+  <div class="hint" id="otpHint"></div><div class="err" id="e2"></div>
+  <button id="verify">Valider</button><button class="ghost" id="resend">Renvoyer le code</button><button class="ghost" id="back">Changer de numéro</button>
+ </div>
+ <div class="card" id="step3" style="display:none">
+  <b style="font-size:18px">Créez votre profil</b><div class="hint">Une seule fois : ensuite, vous entrez directement dans l'application.</div>
+  <div class="seg"><button class="on" data-r="user">Passager</button><button data-r="pro">Pro (conducteur)</button></div>
   <label for="name">Prénom et nom</label><input id="name" maxlength="60" placeholder="Awa Diop" autocomplete="name">
   <div id="proF" style="display:none;flex-direction:column;gap:12px">
    <label for="veh">Véhicule</label><select id="veh"></select>
    <div class="row"><div class="fld"><label for="plate">Immatriculation</label><input id="plate" maxlength="15" placeholder="DK-1234-AB"></div>
    <div class="fld"><label for="pseats">Places</label><select id="pseats"></select></div></div>
+   <div class="hint">Avant votre premier trajet, vous scannerez votre permis, votre carte grise et une photo d'identité.</div>
   </div>
-  <div class="err" id="e1"></div><button id="sendOtp">Continuer</button>
-  <div class="hint" id="modeHint"></div>
- </div>
- <div class="card" id="step2" style="display:none">
-  <label for="otp">Code reçu par SMS</label><input id="otp" inputmode="numeric" maxlength="4" placeholder="••••">
-  <div class="hint" id="otpHint"></div><div class="err" id="e2"></div>
-  <button id="verify">Valider</button><button class="ghost" id="back">Changer de numéro</button>
+  <div class="err" id="e3"></div><button id="createP">Commencer</button>
  </div>
 </section>
 
@@ -103,6 +113,7 @@ h4{font-size:14px;margin:16px 0 8px;color:var(--mut)}
 <script src="lib/leaflet.js"></script>
 <script src="lib/maplibre-gl.js"></script>
 <script src="lib/leaflet-maplibre-gl.js"></script>
+<script src="lib/supabase.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
 </body></html>
