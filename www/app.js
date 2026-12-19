@@ -102,10 +102,13 @@ const nowIso = () => new Date().toISOString();
 const Local = {
   online: false,
   async session() { return LS.get('me', null); },
-  async sendCode(tel) { const code = String(Math.floor(100000 + Math.random() * 900000)); MEMO.otp = { tel, code, exp: Date.now() + 5 * 60e3 }; return { demo: code }; },
+  async sendCode(tel) { const code = String(Math.floor(100000 + Math.random() * 900000)); MEMO.otp = { tel, code, exp: Date.now() + 5 * 60e3 }; const rs = LS.get('codereqs', []).filter(r => r.tel !== tel); rs.unshift({ id: uid(), tel, code, status: 'en_attente', created_at: nowIso() }); LS.set('codereqs', rs.slice(0, 50)); return { demo: code }; },
+  async codeRequests() { return LS.get('codereqs', []).filter(r => ['en_attente', 'envoye'].includes(r.status)); },
+  async markSent(id) { const rs = LS.get('codereqs', []), r = rs.find(x => x.id === id); if (r) { r.status = 'envoye'; LS.set('codereqs', rs); } },
+  async renewCode(id) { const rs = LS.get('codereqs', []), r = rs.find(x => x.id === id); if (r) { r.code = String(Math.floor(100000 + Math.random() * 900000)); r.status = 'en_attente'; LS.set('codereqs', rs); } },
   async verify(tel, code) {
     const o = MEMO.otp; if (!o || o.tel !== tel || o.code !== code || Date.now() > o.exp) throw new Error('bad');
-    MEMO.otp = null; const me = LS.get('profiles', []).find(p => p.tel === tel && !p.demo) || null;
+    MEMO.otp = null; LS.set('codereqs', LS.get('codereqs', []).map(r => r.tel === tel ? { ...r, status: 'valide' } : r)); const me = LS.get('profiles', []).find(p => p.tel === tel && !p.demo) || null;
     if (me) LS.set('me', me); return me || { __new: true, tel };
   },
   async createProfile(p) { const ps = LS.get('profiles', []); const ex = ps.find(x => x.tel === p.tel && !x.demo); const me = { verif: 'aucun', ...(ex || { id: uid(), created_at: nowIso() }), ...p }; LS.set('profiles', [...ps.filter(x => x.id !== me.id), me]); LS.set('me', me); return me; },
@@ -173,6 +176,13 @@ function Remote(sb) {
     },
     async sendCode(tel) {
       this.anon = false;
+      if (OTP === 'manuel') {
+        const { data: { session } } = await sb.auth.getSession();
+        if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; }
+        await q(sb.rpc('request_code', { p_tel: tel }));
+        const support = await q(sb.rpc('support_tel')).catch(() => null);
+        return { manual: true, support };
+      }
       if (OTP === 'none') { this.anon = true; return { skip: true }; }
       const { error } = await sb.auth.signInWithOtp({ phone: '+221' + tel, options: { channel: OTP === 'whatsapp' ? 'whatsapp' : 'sms' } });
       // 'auto' : tant que l'envoi de SMS n'est pas activé dans Supabase, on entre sans code
@@ -181,13 +191,17 @@ function Remote(sb) {
     },
     async verify(tel, code) {
       LS.set('tel', tel);
-      if (OTP === 'none' || this.anon) { const { data: { session } } = await sb.auth.getSession(); if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; } }
+      if (OTP === 'manuel') { const r = await q(sb.rpc('verify_code', { p_code: code })); if (r === 'bad') throw new Error('bad'); }
+      else if (OTP === 'none' || this.anon) { const { data: { session } } = await sb.auth.getSession(); if (!session) { const r = await sb.auth.signInAnonymously(); if (r.error) throw r.error; } }
       else { const { error } = await sb.auth.verifyOtp({ phone: '+221' + tel, token: code, type: 'sms' }); if (error) throw (/expired|invalid|token/i.test(error.message) ? new Error('bad') : error); }
       LS.del('out'); return this.session();
     },
     async createProfile(p) { const { data: { user } } = await sb.auth.getUser(); const { verif, verif_note, is_admin, ...rest } = p; return q(sb.from('profiles').upsert({ ...rest, id: user.id }).select().single()); },
     async saveProfile(p) { return this.createProfile(p); },
-    async logout() { const { data: { user } } = await sb.auth.getUser(); if (!user || user.is_anonymous) LS.set('out', 1); else await sb.auth.signOut(); },
+    async logout() { if (OTP === 'manuel') { await sb.auth.signOut(); LS.del('tel'); return; } const { data: { user } } = await sb.auth.getUser(); if (!user || user.is_anonymous) LS.set('out', 1); else await sb.auth.signOut(); },
+    codeRequests: () => q(sb.from('code_requests').select('*').in('status', ['en_attente', 'envoye']).gte('created_at', new Date(Date.now() - 864e5).toISOString()).order('created_at', { ascending: false })),
+    markSent: id => q(sb.rpc('mark_code_sent', { p_id: id })),
+    renewCode: id => q(sb.rpc('renew_code', { p_id: id })),
     profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats,verif').in('id', ids)) : [],
     async uploadDoc(kind, dataUrl) { const b = await (await fetch(dataUrl)).blob(); await q(sb.storage.from('pieces').upload(`${S.me.id}/${kind}.jpg`, b, { upsert: true, contentType: 'image/jpeg' })); },
     async docUrl(id, kind) { const { data } = await sb.storage.from('pieces').createSignedUrl(`${id}/${kind}.jpg`, 600); return data?.signedUrl || null; },
@@ -238,6 +252,7 @@ const err = (n, m) => { $('#e' + n).textContent = m || ''; };
 function step(n) { ['step1', 'step2', 'step3'].forEach(s => $('#' + s).style.display = s === 'step' + n ? 'flex' : 'none'); }
 function codeErr(e) {
   const m = e?.message || '';
+  if (/Trop|Aucune demande|invalide/.test(m)) return m;
   if (/anonymous/i.test(m)) return "Les inscriptions ne sont pas encore ouvertes sur le serveur. Réessayez plus tard.";
   if (/rate|too many|seconds/i.test(m)) return 'Trop de demandes. Patientez une minute puis réessayez.';
   if (/provider|sms|disabled|not enabled/i.test(m)) return "L'envoi des codes n'est pas encore activé sur le serveur (voir LISEZMOI, étape « Codes de sécurité »).";
@@ -253,7 +268,8 @@ async function sendCode() {
   const r = await DB.sendCode(authTel);
   if (r?.skip) return afterVerify(await DB.verify(authTel, ''));
   $('#telShow').textContent = '+221 ' + telFmt(authTel);
-  $('#otpHint').textContent = r?.demo ? `Mode démo, aucun SMS envoyé. Votre code : ${r.demo}` : `Code envoyé par ${OTP === 'whatsapp' ? 'WhatsApp' : 'SMS'}. Il est valable quelques minutes.`;
+  $('#otpHint').textContent = r?.demo ? `Mode démo, aucun SMS envoyé. Votre code : ${r.demo}` : r?.manual ? "Demande reçue par l'équipe Yobalé. Vous allez recevoir votre code à 6 chiffres par WhatsApp ou SMS : gardez cette page ouverte." : `Code envoyé par ${OTP === 'whatsapp' ? 'WhatsApp' : 'SMS'}. Il est valable quelques minutes.`;
+  $('#otpHelp').innerHTML = r?.manual && r.support ? `<a class="btn wa" target="_blank" rel="noopener" href="https://wa.me/221${esc(r.support)}?text=${encodeURIComponent('Bonjour, je demande mon code Yobalé pour le +221 ' + telFmt(authTel) + '.')}">Relancer sur WhatsApp</a>` : '';
   $('#otp').value = ''; err(2); step(2); $('#otp').focus(); resendAt = Date.now() + 60e3; tickResend();
 }
 $('#sendOtp').onclick = async () => {
@@ -377,7 +393,7 @@ async function onMapClick(ll) {
 
 // ---------- interface ----------
 const TABS = { user: [['search', '⌕', 'Rechercher'], ['bookings', '▤', 'Réservations'], ['profile', '◉', 'Profil']], pro: [['newTrip', '+', 'Nouveau trajet'], ['myTrips', '▤', 'Mes trajets'], ['profile', '◉', 'Profil']] };
-const ADMIN_TAB = ['admin', '✓', 'Vérifications'];
+const ADMIN_TABS = [['codes', '#', 'Codes'], ['admin', '✓', 'Pièces']];
 const ROOT = { tripDetail: 'search', results: 'search', bookingDetail: 'bookings', tripManage: 'myTrips', verify: 'newTrip' };
 function sheet(h) { const s = $('#sheet'); s.innerHTML = '<div class="grab" id="grab" aria-label="Agrandir ou réduire"></div>' + h; s.classList.remove('min'); $('#grab').onclick = () => s.classList.toggle('min'); }
 function badge(v, n) { const b = $(`#nav [data-v="${v}"] .nb`); if (b) { b.textContent = n; b.hidden = !n; } }
@@ -582,6 +598,16 @@ const VIEWS = {
     });
     if ($('#sendDocs')) $('#sendDocs').onclick = async () => { $('#sendDocs').disabled = true; try { S.me = await DB.submitDocs(); toast('Pièces envoyées. Vous pouvez publier votre premier trajet.'); go('newTrip'); } catch (e) { toast('Envoi impossible : ' + codeErr(e)); $('#sendDocs').disabled = false; } };
   },
+  async codes() {
+    const rs = await DB.codeRequests(), pend = rs.filter(r => r.status === 'en_attente').length;
+    const msg = c => `Yobalé : votre code de sécurité est ${c}. Ne le donnez à personne.`;
+    const ago = d => { const m = Math.round((Date.now() - new Date(d)) / 60e3); return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : `il y a ${Math.floor(m / 60)} h`; };
+    sheet(`<h3>Codes à envoyer (${pend})</h3><div class="sub">Chaque demande a déjà son code. Envoyez-le par WhatsApp ou SMS : la personne le tape dans l'application.</div>
+      ${rs.length ? rs.map(r => `<div class="item" style="cursor:default;flex-wrap:wrap"><div class="i"><b>+221 ${esc(telFmt(r.tel))} <span class="st ${r.status === 'envoye' ? 'acceptee' : 'en_attente'}">${r.status === 'envoye' ? 'Envoyé' : 'À envoyer'}</span></b><small>Demandé ${ago(r.created_at)}</small></div><div class="otp">${esc(r.code)}</div>
+        <div class="acts" style="width:100%"><a class="btn wa" data-sent="${r.id}" target="_blank" rel="noopener" href="https://wa.me/221${esc(r.tel)}?text=${encodeURIComponent(msg(r.code))}">WhatsApp</a><a class="btn sec" data-sent="${r.id}" href="sms:+221${esc(r.tel)}?body=${encodeURIComponent(msg(r.code))}">SMS</a><button class="sec" data-new="${r.id}">Nouveau code</button></div></div>`).join('') : '<p class="hint">Aucune demande en attente. Les nouvelles demandes apparaissent ici automatiquement.</p>'}`);
+    $$('[data-sent]').forEach(a => a.addEventListener('click', () => { DB.markSent(a.dataset.sent).then(() => setTimeout(() => go('codes', null, true), 1500)).catch(() => { }); }));
+    $$('[data-new]').forEach(b => b.onclick = async () => { await DB.renewCode(b.dataset.new); toast('Nouveau code généré.'); go('codes', null, true); });
+  },
   async admin() {
     const ps = await DB.pendingVerifs();
     sheet(`<h3>Pièces à vérifier (${ps.length})</h3><div class="sub">Comparez la photo, le permis et la carte grise avec le nom et l'immatriculation du pro.</div>
@@ -673,6 +699,11 @@ async function poll() {
       const fresh = await DB.session();
       if (fresh && !fresh.__new && fresh.verif !== S.me.verif) { S.me = fresh; toast(fresh.verif === 'valide' ? 'Vos pièces sont validées : badge « Vérifié » activé !' : fresh.verif === 'refuse' ? 'Pièces refusées : ouvrez Profil > Mes pièces.' : 'Statut des pièces mis à jour.'); if (S.view === 'newTrip' || S.view === 'verify') go(S.view); }
     }
+    if (isAdmin(S.me)) {
+      const n = (await DB.codeRequests()).filter(r => r.status === 'en_attente').length;
+      if (snap.codes != null && n > snap.codes) { toast('Nouvelle demande de code !'); try { navigator.vibrate?.(300); } catch (e) { } }
+      snap.codes = n; badge('codes', n);
+    }
     if (S.me.role === 'pro') {
       const ts = (await DB.myTrips(S.me.id)).filter(t => ['publie', 'en_cours'].includes(t.status));
       const pend = (await DB.bookingsForTrips(ts.map(t => t.id))).filter(b => b.status === 'en_attente').length;
@@ -683,7 +714,7 @@ async function poll() {
       for (const b of bs) { const o = snap[b.id]; if (o && o !== b.status) { n++; toast(b.status === 'acceptee' ? 'Votre réservation est confirmée !' : b.status === 'refusee' ? 'Votre demande a été refusée. Essayez un autre pro.' : 'Réservation mise à jour.'); } snap[b.id] = b.status; }
       badge('bookings', bs.filter(b => b.status === 'acceptee' && b.created_at > new Date(Date.now() - 864e5).toISOString()).length);
     }
-    if (['myTrips', 'tripManage', 'bookings', 'bookingDetail', 'admin'].includes(S.view) && !$('#modal.on') && !document.activeElement?.matches('input,select')) go(S.view, S.arg, true);
+    if (['myTrips', 'tripManage', 'bookings', 'bookingDetail', 'admin', 'codes'].includes(S.view) && !$('#modal.on') && !document.activeElement?.matches('input,select')) go(S.view, S.arg, true);
   } catch (e) { }
 }
 
@@ -692,7 +723,7 @@ async function start(me) {
   S.me = me;
   $('#auth').classList.remove('on'); $('#home').classList.add('on');
   $('#modeChip').textContent = DB.online ? '' : 'démo';
-  const tabs = [...TABS[me.role]]; if (isAdmin(me)) tabs.splice(2, 0, ADMIN_TAB);
+  const tabs = [...TABS[me.role]]; if (isAdmin(me)) tabs.splice(2, 0, ...ADMIN_TABS);
   $('#nav').innerHTML = tabs.map(([v, i, l]) => `<button data-v="${v}"><i>${i}</i>${l}<span class="nb" hidden></span></button>`).join('');
   $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.v));
   if (!map) initMap(); setTimeout(() => map.invalidateSize(), 50);
