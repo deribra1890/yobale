@@ -13,6 +13,8 @@ const km = m => m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(1).replace(
 const mins = s => { const m = Math.round(s / 60); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0'); };
 const when = d => new Date(d).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 const p2 = n => String(n).padStart(2, '0');
+const hhmm = d => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const MAXREP = 3;
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'id' + Date.now() + Math.random().toString(16).slice(2));
 const telFmt = t => String(t || '').replace(/(\d{2})(\d{3})(\d{2})(\d{2})/, '$1 $2 $3 $4');
 const NATIVE = !!window.Capacitor?.isNativePlatform?.();
@@ -39,7 +41,7 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('o
 
 const PLACES = [["Plateau – Place de l'Indépendance", 14.6681, -17.4316], ["Almadies", 14.7453, -17.5136], ["Parcelles Assainies", 14.7636, -17.4430], ["Pikine", 14.7547, -17.3963], ["Aéroport LSS Yoff", 14.7397, -17.4902], ["Médina", 14.6862, -17.4497], ["Ouakam", 14.7225, -17.4893], ["Grand Yoff", 14.7339, -17.4573], ["Liberté 6", 14.7271, -17.4652], ["Guédiawaye", 14.7769, -17.3936], ["UCAD", 14.6920, -17.4630], ["Rufisque", 14.7167, -17.2667], ["Keur Massar", 14.7833, -17.3167], ["Diamniadio", 14.7236, -17.1844], ["Aéroport AIBD", 14.6700, -17.0733], ["Thiès", 14.7910, -16.9359], ["Mbour", 14.4167, -16.9667], ["Touba", 14.8500, -15.8833], ["Saint-Louis", 16.0333, -16.5000], ["Kaolack", 14.1500, -16.0667]];
 const CARS = ['Taxi', 'Clando', 'Berline', '7 places', 'Minibus', 'Moto Jakarta'];
-const STL = { en_attente: 'En attente', acceptee: 'Confirmée', refusee: 'Refusée', annulee: 'Annulée', publie: 'Publié', en_cours: 'En route', termine: 'Terminé', annule: 'Trajet annulé' };
+const STL = { a_bord: 'À bord', en_attente: 'En attente', acceptee: 'Confirmée', refusee: 'Refusée', annulee: 'Annulée', publie: 'Publié', en_cours: 'En route', termine: 'Terminé', annule: 'Trajet annulé' };
 
 // ---------- géométrie ----------
 function dist(a, b) { const r = Math.PI / 180, x = (b[0] - a[0]) * r, y = (b[1] - a[1]) * r, h = Math.sin(x / 2) ** 2 + Math.cos(a[0] * r) * Math.cos(b[0] * r) * Math.sin(y / 2) ** 2; return 2 * 6371000 * Math.asin(Math.sqrt(h)); }
@@ -59,6 +61,23 @@ function nearest(route, p) {
 function thin(c) { const o = [c[0]]; for (let i = 1; i < c.length - 1; i++) if (dist(o[o.length - 1], c[i]) >= 12) o.push(c[i]); o.push(c[c.length - 1]); return o; }
 function line(a, b) { const n = Math.max(2, Math.ceil(dist(a, b) / 40)); return Array.from({ length: n + 1 }, (_, i) => [+(a[0] + (b[0] - a[0]) * i / n).toFixed(5), +(a[1] + (b[1] - a[1]) * i / n).toFixed(5)]); }
 const suggest = m => Math.max(200, Math.round((150 + m / 1000 * 60) / 50) * 50);
+
+// ---------- temps d'attente : itinéraire OSRM + circulation de Dakar estimée ----------
+function traffic(d = new Date()) { const h = d.getHours() + d.getMinutes() / 60, wd = d.getDay() !== 0; return wd && ((h >= 7 && h < 10) || (h >= 17 && h < 21)) ? 1.6 : 1.25; }
+const ETAC = new Map();
+async function driveTime(pts) {
+  const key = pts.map(x => x.map(v => (+v).toFixed(4)).join(',')).join(';'), c = ETAC.get(key);
+  if (c && Date.now() - c.at < 45e3) return c.v;
+  let v;
+  try { const r = await fetch(`${OSRM}/route/v1/driving/${pts.map(x => `${x[1]},${x[0]}`).join(';')}?overview=false`); const j = await r.json(); if (j.code === 'Ok') v = { s: j.routes[0].duration, m: j.routes[0].distance }; } catch (e) { }
+  if (!v) { let m = 0; for (let i = 1; i < pts.length; i++) m += dist(pts[i - 1], pts[i]) * 1.35; v = { s: m / 7, m }; }
+  ETAC.set(key, { at: Date.now(), v }); return v;
+}
+const along = (route, lat, lng) => { const n = nearest(route, { lat, lng }); return n.i + n.t; };
+// ordre de prise en charge : points de montée encore devant le chauffeur, dans le sens du parcours
+function queueOrder(t, pickups) { const pos = t.cur_lat ? along(t.route, t.cur_lat, t.cur_lng) : 0; return pickups.map(x => ({ ...x, p: along(t.route, x.lat, x.lng) })).filter(x => x.p >= pos - 0.3).sort((x, y) => x.p - y.p); }
+async function etaTo(t, stops, target) { const v = await driveTime([[t.cur_lat, t.cur_lng], ...stops, target]); return { min: Math.max(1, Math.round((v.s * traffic() + stops.length * 90) / 60)), m: v.m }; }
+const fresh = d => { if (!d) return ''; const s = Math.round((Date.now() - new Date(d)) / 1000); return s < 60 ? "à l'instant" : s < 3600 ? `il y a ${Math.round(s / 60)} min` : "il y a plus d'une heure"; };
 
 // ---------- OpenStreetMap : itinéraires et adresses ----------
 async function getRoutes(a, b) {
@@ -130,6 +149,16 @@ const Local = {
   async book(b) { const bs = LS.get('bookings', []); b = { ...b, id: uid(), status: 'en_attente', created_at: nowIso() }; bs.push(b); LS.set('bookings', bs); return b; },
   async respond(bid, accept) { const bs = LS.get('bookings', []), ts = LS.get('trips', []); const b = bs.find(x => x.id === bid), t = b && ts.find(x => x.id === b.trip_id); if (!b || b.status !== 'en_attente') return b?.status; if (accept && t.seats_left >= b.seats) { t.seats_left -= b.seats; b.status = 'acceptee'; } else b.status = 'refusee'; LS.set('bookings', bs); LS.set('trips', ts); return b.status; },
   async cancelBooking(bid) { const bs = LS.get('bookings', []), ts = LS.get('trips', []); const b = bs.find(x => x.id === bid), t = b && ts.find(x => x.id === b.trip_id); if (!b) return; if (b.status === 'acceptee' && t && t.status === 'publie') t.seats_left += b.seats; b.status = 'annulee'; LS.set('bookings', bs); LS.set('trips', ts); return 'annulee'; },
+  async sharePax(bid, lat, lng) { const bs = LS.get('bookings', []), b = bs.find(x => x.id === bid); if (b) { Object.assign(b, { pax_lat: lat, pax_lng: lng, pax_at: nowIso() }); LS.set('bookings', bs); } },
+  async postponeTrip(tid) {
+    const ts = LS.get('trips', []), t = ts.find(x => x.id === tid);
+    if (!t || t.status !== 'publie') throw new Error('Le trajet a déjà démarré ou est terminé');
+    if ((t.delay_count || 0) >= MAXREP) throw new Error('Vous avez déjà reporté 3 fois : démarrez ou annulez le trajet');
+    t.depart_initial = t.depart_initial || t.depart_at; t.depart_at = new Date(Math.max(new Date(t.depart_at), Date.now()) + 5 * 60e3).toISOString(); t.delay_count = (t.delay_count || 0) + 1;
+    LS.set('trips', ts); return t.delay_count;
+  },
+  async markBoarded(bid) { const bs = LS.get('bookings', []), b = bs.find(x => x.id === bid); if (b) { Object.assign(b, { boarded_at: nowIso(), pax_lat: null, pax_lng: null }); LS.set('bookings', bs); } },
+  async tripQueue(tid) { return LS.get('bookings', []).filter(b => b.trip_id === tid && b.status === 'acceptee' && !b.boarded_at && b.passenger_id !== S.me.id).map(b => [b.pickup_lat, b.pickup_lng]); },
   async rate(r) { const rs = LS.get('ratings', []).filter(x => !(x.trip_id === r.trip_id && x.from_id === r.from_id && x.to_id === r.to_id)); rs.push({ ...r, id: uid() }); LS.set('ratings', rs); },
   async ratings(ids) { return LS.get('ratings', []).filter(r => ids.includes(r.to_id)); },
   async myRatings(id) { return LS.get('ratings', []).filter(r => r.from_id === id); }
@@ -219,6 +248,10 @@ function Remote(sb) {
     respond: (bid, accept) => q(sb.rpc('respond_booking', { bid, accept })),
     cancelBooking: bid => q(sb.rpc('cancel_booking', { bid })),
     rate: r => q(sb.from('ratings').upsert(r, { onConflict: 'trip_id,from_id,to_id' })),
+    sharePax: (bid, lat, lng) => q(sb.rpc('share_pax_position', { bid, lat, lng })),
+    markBoarded: bid => q(sb.rpc('mark_boarded', { bid })),
+    postponeTrip: tid => q(sb.rpc('postpone_trip', { tid })),
+    tripQueue: tid => q(sb.rpc('trip_queue', { tid })),
     ratings: ids => ids.length ? q(sb.from('ratings').select('to_id,stars').in('to_id', ids)) : [],
     myRatings: id => q(sb.from('ratings').select('trip_id,to_id').eq('from_id', id))
   };
@@ -324,6 +357,7 @@ async function capture(kind) {
 
 // ---------- carte ----------
 const mk = (c, t) => L.divIcon({ className: '', html: `<div class="mk" style="background:${c}">${t}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
+const paxIcon = L.divIcon({ className: '', html: '<div class="paxm"></div>', iconSize: [22, 22], iconAnchor: [11, 11] });
 const carIcon = L.divIcon({ className: '', html: '<div class="car"></div>', iconSize: [32, 32], iconAnchor: [16, 16] });
 function initMap() {
   map = L.map('map', { zoomControl: false, maxZoom: 20 }).setView(DAKAR, 13);
@@ -481,7 +515,7 @@ const VIEWS = {
     const mine = (await DB.myBookings(S.me.id)).find(b => b.trip_id === t.id && ['en_attente', 'acceptee'].includes(b.status));
     const max = Math.min(t.seats_left, 4);
     sheet(`<div class="item" style="cursor:default">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${vBadge(p)}${stars(p)}</b><small>${esc(p?.vehicle || 'Véhicule')} ${p?.plate ? '· ' + esc(p.plate) : ''}</small></div></div>
-      <dl class="kv"><dt>Trajet</dt><dd>${esc(t.from_label)} → ${esc(t.to_label)}</dd><dt>Départ</dt><dd>${t.status === 'en_cours' ? 'Déjà en route' : when(t.depart_at)}</dd><dt>Prix</dt><dd><b>${fcfa(t.price)}</b> par place</dd><dt>Places libres</dt><dd>${t.seats_left}</dd><dt>Montée (M)</dt><dd>à ${Math.round(m.a.d)} m de votre départ</dd><dt>Descente (D)</dt><dd>à ${Math.round(m.b.d)} m de votre destination</dd>${t.note ? `<dt>Note</dt><dd>${esc(t.note)}</dd>` : ''}</dl>
+      <dl class="kv"><dt>Trajet</dt><dd>${esc(t.from_label)} → ${esc(t.to_label)}</dd><dt>Départ</dt><dd>${t.status === 'en_cours' ? 'Déjà en route' : when(t.depart_at)}${t.delay_count ? ` (reporté ${t.delay_count}/${MAXREP})` : ''}</dd><dt>Prix</dt><dd><b>${fcfa(t.price)}</b> par place</dd><dt>Places libres</dt><dd>${t.seats_left}</dd><dt>Montée (M)</dt><dd>à ${Math.round(m.a.d)} m de votre départ</dd><dt>Descente (D)</dt><dd>à ${Math.round(m.b.d)} m de votre destination</dd>${t.note ? `<dt>Note</dt><dd>${esc(t.note)}</dd>` : ''}</dl>
       ${mine ? `<p>Vous avez déjà une réservation : ${stTag(mine.status)}</p><button class="sec" id="seeB" style="width:100%;margin-top:8px">Voir ma réservation</button>`
         : `<div class="row" style="align-items:end"><div class="fld" style="flex:0 0 100px"><label for="nb">Places</label><select id="nb">${Array.from({ length: max }, (_, k) => `<option>${k + 1}</option>`).join('')}</select></div><div class="fld"><button id="bk">Demander à réserver</button></div></div><p class="hint">Le pro confirme votre demande. Paiement en espèces ou Wave/Orange Money directement au conducteur.</p>`}
       ${contact(p, `Bonjour, je souhaite monter à ${S.from.label} vers ${S.to.label} (Yobalé).`)}
@@ -514,10 +548,33 @@ const VIEWS = {
     L.marker([b.pickup_lat, b.pickup_lng], { icon: mk('#0f7a4f', 'M') }).addTo(lay).bindTooltip('Montée');
     L.marker([b.drop_lat, b.drop_lng], { icon: mk('#d93025', 'D') }).addTo(lay).bindTooltip('Descente');
     if (t.cur_lat && t.status === 'en_cours') L.marker([t.cur_lat, t.cur_lng], { icon: carIcon }).addTo(lay).bindTooltip('Position du pro');
+    let box = '';
+    if (b.status === 'acceptee' && t.status === 'publie') {
+      const dc = t.delay_count || 0, left = MAXREP - dc, late = new Date(t.depart_at) <= Date.now();
+      const rep = dc ? `<small>Départ reporté ${dc} fois sur ${MAXREP} (5 min à chaque fois) · prévu d'abord à ${hhmm(t.depart_initial)}${left ? ` · encore ${left} report${left > 1 ? 's' : ''} possible${left > 1 ? 's' : ''}` : ' · plus aucun report possible'}</small>` : `<small>Le chauffeur peut reporter le départ de 5 min, ${MAXREP} fois au maximum.</small>`;
+      box = late ? `<div class="eta warn"><b>Départ imminent</b><span>L'heure prévue (${hhmm(t.depart_at)}) est arrivée : le chauffeur doit démarrer${left ? ' ou reporter de 5 min' : ''}.</span>${rep}</div>`
+        : `<div class="eta"><b>${dc ? `Départ reporté à ${hhmm(t.depart_at)}` : 'Pas encore démarré'}</b><span>Le chauffeur n'a pas encore démarré le trajet. Départ prévu ${when(t.depart_at)}. Le temps d'attente s'affichera ici dès son départ.</span>${rep}</div>`;
+    }
+    else if (s === 'en_cours' && b.boarded_at) {
+      if (t.cur_lat) { const e = await etaTo(t, [], [b.drop_lat, b.drop_lng]); box = `<div class="eta"><b>À bord · ~${e.min} min</b><span>avant votre point de descente (${km(e.m)}).</span></div>`; }
+      else box = '<div class="eta"><b>À bord</b><span>Bon trajet !</span></div>';
+    } else if (s === 'en_cours') {
+      if (!t.cur_lat) box = "<div class=\"eta\"><b>Trajet démarré</b><span>La position du chauffeur arrive dans un instant…</span></div>";
+      else {
+        const others = (await DB.tripQueue(t.id).catch(() => [])).map(([lat, lng]) => ({ lat, lng }));
+        const qq = queueOrder(t, [...others, { lat: b.pickup_lat, lng: b.pickup_lng, me: 1 }]), idx = qq.findIndex(x => x.me);
+        if (idx < 0) box = '<div class="eta"><b>Le chauffeur est à votre point de montée</b><span>Il vous attend ou vient de passer : appelez-le si vous ne le voyez pas.</span></div>';
+        else {
+          const e = await etaTo(t, qq.slice(0, idx).map(x => [x.lat, x.lng]), [b.pickup_lat, b.pickup_lng]);
+          box = `<div class="eta"><b>Arrivée dans ~${e.min} min</b><span>${idx === 0 ? 'Vous êtes le prochain passager récupéré.' : `Vous êtes le ${idx + 1}e passager récupéré : ${idx} arrêt${idx > 1 ? 's' : ''} avant vous.`}</span><small>Estimation avec la circulation habituelle de Dakar · chauffeur localisé ${fresh(t.cur_at)}</small></div>`;
+        }
+      }
+    }
+    if (b.status === 'acceptee' && !b.boarded_at && ['publie', 'en_cours'].includes(t.status)) box += '<p class="hint" style="margin:-4px 0 8px">Votre position est partagée avec le chauffeur jusqu\'à votre montée.</p>';
     const share = `Je voyage avec Yobalé : ${p?.name || 'pro'} (${p?.vehicle || ''} ${p?.plate || ''}), de ${b.pickup_label} à ${b.drop_label}, départ ${when(t.depart_at)}.`;
-    sheet(`<h3>Ma réservation ${stTag(s)}</h3><div class="sub">${esc(b.pickup_label)} → ${esc(b.drop_label)}</div>
+    sheet(`<h3>Ma réservation ${stTag(b.boarded_at && s === 'en_cours' ? 'a_bord' : s)}</h3><div class="sub">${esc(b.pickup_label)} → ${esc(b.drop_label)}</div>${box}
       <div class="item" style="cursor:default">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')}${stars(p)}</b><small>${esc(p?.vehicle || '')} ${p?.plate ? '· ' + esc(p.plate) : ''}</small></div></div>
-      <dl class="kv"><dt>Départ</dt><dd>${when(t.depart_at)}</dd><dt>Places</dt><dd>${b.seats}</dd><dt>À payer</dt><dd><b>${fcfa(t.price * b.seats)}</b> au conducteur</dd>${s === 'en_cours' ? `<dt>Suivi</dt><dd>${t.cur_lat ? 'Point bleu = position du pro' : 'Position pas encore partagée'}</dd>` : ''}</dl>
+      <dl class="kv"><dt>Départ</dt><dd>${when(t.depart_at)}</dd><dt>Places</dt><dd>${b.seats}</dd><dt>À payer</dt><dd><b>${fcfa(t.price * b.seats)}</b> au conducteur</dd>${s === 'en_cours' ? `<dt>Suivi</dt><dd>${t.cur_lat ? 'Point bleu = chauffeur en direct' : 'Position pas encore partagée'}</dd>` : ''}</dl>
       ${s === 'en_attente' ? '<p class="hint">En attente de la confirmation du pro. Vous serez prévenu ici.</p>' : ''}
       ${['en_attente', 'acceptee', 'en_cours'].includes(s) ? contact(p) : ''}
       <div class="acts">
@@ -553,28 +610,37 @@ const VIEWS = {
     const t = await DB.trip(id); if (!t) return go('myTrips');
     const bs = (await DB.bookingsForTrips([id])).filter(b => b.status !== 'annulee'), pm = await profMap(bs.map(b => b.passenger_id));
     const rated = new Set((await DB.myRatings(S.me.id)).filter(r => r.trip_id === id).map(r => r.to_id));
-    const pend = bs.filter(b => b.status === 'en_attente'), acc = bs.filter(b => b.status === 'acceptee');
+    const pend = bs.filter(b => b.status === 'en_attente'), acc = bs.filter(b => b.status === 'acceptee').sort((x, y) => along(t.route, x.pickup_lat, x.pickup_lng) - along(t.route, y.pickup_lat, y.pickup_lng));
+    const etas = {};
+    if (t.status === 'en_cours' && t.cur_lat) {
+      const qq = queueOrder(t, acc.filter(b => !b.boarded_at).map(b => ({ lat: b.pickup_lat, lng: b.pickup_lng, id: b.id })));
+      for (let i = 0; i < qq.length; i++) { const e = await etaTo(t, qq.slice(0, i).map(x => [x.lat, x.lng]), [qq[i].lat, qq[i].lng]); etas[qq[i].id] = { rank: i + 1, min: e.min }; }
+    }
     lay.clearLayers(); routeLine(t.route);
+    acc.filter(b => b.pax_lat && !b.boarded_at).forEach(b => L.marker([b.pax_lat, b.pax_lng], { icon: paxIcon }).addTo(lay).bindTooltip(`${pm[b.passenger_id]?.name || 'Passager'} · ${fresh(b.pax_at)}`));
+    if (t.status === 'en_cours' && t.cur_lat) L.marker([t.cur_lat, t.cur_lng], { icon: carIcon }).addTo(lay).bindTooltip('Vous');
     L.marker([t.from_lat, t.from_lng], { icon: mk('#0f7a4f', 'A') }).addTo(lay); L.marker([t.to_lat, t.to_lng], { icon: mk('#d93025', 'B') }).addTo(lay);
     [...acc, ...pend].forEach((b, k) => L.marker([b.pickup_lat, b.pickup_lng], { icon: mk(b.status === 'acceptee' ? '#1e40af' : '#b07d00', k + 1) }).addTo(lay).bindTooltip((pm[b.passenger_id]?.name || 'Passager') + ' monte ici'));
-    const pas = (b, k, act) => { const p = pm[b.passenger_id]; return `<div class="item" style="cursor:default;flex-wrap:wrap"><div class="pic">${k + 1}</div><div class="i"><b>${esc(p?.name || 'Passager')}${stars(p)}</b><small>${b.seats} place(s) · monte : ${esc(b.pickup_label)}</small><small>descend : ${esc(b.drop_label)}</small></div>${act}</div>`; };
+    const pas = (b, k, act) => { const p = pm[b.passenger_id]; return `<div class="item" style="cursor:default;flex-wrap:wrap"><div class="pic">${k + 1}</div><div class="i"><b>${esc(p?.name || 'Passager')}${stars(p)}</b><small>${b.seats} place(s) · monte : ${esc(b.pickup_label)}</small><small>descend : ${esc(b.drop_label)}</small>${b.status === 'acceptee' ? `<small class="live">${b.boarded_at ? 'À bord' : [etas[b.id] ? `${etas[b.id].rank === 1 ? 'Prochain arrêt' : etas[b.id].rank + 'e arrêt'} · ~${etas[b.id].min} min` : '', b.pax_lat ? 'position en direct ' + fresh(b.pax_at) : (['publie', 'en_cours'].includes(t.status) ? 'position pas encore partagée' : '')].filter(Boolean).join(' · ')}</small>` : ''}</div>${act}</div>`; };
     const msg = `Yobalé : je vais de ${t.from_label} à ${t.to_label}, départ ${when(t.depart_at)}, ${t.seats_left} place(s) à ${fcfa(t.price)}. Réservez ici : ${appUrl()}`;
     sheet(`<h3>${esc(t.to_label)} ${stTag(t.status)}</h3><div class="sub">De ${esc(t.from_label)} · ${when(t.depart_at)}</div>
-      <dl class="kv"><dt>Itinéraire</dt><dd>${km(t.distance_m)} · ${mins(t.duration_s)}</dd><dt>Places</dt><dd>${t.seats_left} libre(s) sur ${t.seats}</dd><dt>Prix</dt><dd>${fcfa(t.price)} / place</dd></dl>
+      <dl class="kv"><dt>Itinéraire</dt><dd>${km(t.distance_m)} · ${mins(t.duration_s)}</dd><dt>Places</dt><dd>${t.seats_left} libre(s) sur ${t.seats}</dd><dt>Prix</dt><dd>${fcfa(t.price)} / place</dd>${t.status === 'publie' ? `<dt>Reports</dt><dd>${t.delay_count || 0}/${MAXREP}${t.delay_count ? ` · prévu d'abord à ${hhmm(t.depart_initial)}` : ''}</dd>` : ''}</dl>
       ${pend.length ? '<h4>Demandes en attente</h4>' + pend.map((b, k) => pas(b, acc.length + k, `<div class="acts" style="width:100%"><button class="danger" data-no="${b.id}">Refuser</button><button data-ok="${b.id}" ${b.seats > t.seats_left ? 'disabled' : ''}>Accepter</button></div>`)).join('') : ''}
       <h4>Passagers confirmés (${acc.reduce((s, b) => s + b.seats, 0)})</h4>
-      ${acc.length ? acc.map((b, k) => pas(b, k, ['publie', 'en_cours'].includes(t.status) ? `<div style="width:100%">${contact(pm[b.passenger_id], 'Bonjour, c\'est votre conducteur Yobalé.')}</div>` : t.status === 'termine' && !rated.has(b.passenger_id) ? `<button data-rate="${b.passenger_id}" style="width:100%;margin-top:8px">Noter</button>` : '')).join('') : '<p class="hint">Aucun passager confirmé pour l\'instant.</p>'}
+      ${acc.length ? acc.map((b, k) => pas(b, k, ['publie', 'en_cours'].includes(t.status) ? `<div style="width:100%">${contact(pm[b.passenger_id], 'Bonjour, c\'est votre conducteur Yobalé.')}${t.status === 'en_cours' && !b.boarded_at ? `<button class="sec" data-board="${b.id}" style="width:100%;margin-top:8px">Passager à bord</button>` : ''}</div>` : t.status === 'termine' && !rated.has(b.passenger_id) ? `<button data-rate="${b.passenger_id}" style="width:100%;margin-top:8px">Noter</button>` : '')).join('') : '<p class="hint">Aucun passager confirmé pour l\'instant.</p>'}
       <div class="acts">
-        ${t.status === 'publie' ? `<a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Partager sur WhatsApp</a><button id="go">Démarrer le trajet</button><button class="danger" id="cx">Annuler le trajet</button>` : ''}
+        ${t.status === 'publie' ? `<a class="btn wa" href="https://wa.me/?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Partager sur WhatsApp</a><button id="go">Démarrer le trajet</button>${(t.delay_count || 0) < MAXREP && new Date(t.depart_at) - Date.now() < 15 * 60e3 ? `<button class="sec" id="later">Reporter de 5 min (${t.delay_count || 0}/${MAXREP})</button>` : ''}<button class="danger" id="cx">Annuler le trajet</button>` : ''}
         ${t.status === 'en_cours' ? '<button id="end">Terminer le trajet</button>' : ''}
       </div>
       ${t.status === 'en_cours' ? `<p class="hint" style="margin-top:8px">${watchId != null ? 'Votre position est partagée avec vos passagers confirmés. Gardez l\'application ouverte.' : 'Autorisez la localisation pour que vos passagers vous suivent.'}</p>` + sos : ''}
       <button class="ghost" id="bb" style="margin-top:8px">← Mes trajets</button>`);
-    if (!quiet) fit([[t.from_lat, t.from_lng], [t.to_lat, t.to_lng]]);
+    if (!quiet) fit([[t.from_lat, t.from_lng], [t.to_lat, t.to_lng], ...acc.filter(b => b.pax_lat).map(b => [b.pax_lat, b.pax_lng])]);
     $('#bb').onclick = () => go('myTrips');
     $$('[data-ok],[data-no]').forEach(b => b.onclick = async () => { b.disabled = true; const ok = !!b.dataset.ok; const r = await DB.respond(b.dataset.ok || b.dataset.no, ok); toast(r === 'acceptee' ? 'Passager confirmé.' : 'Demande refusée.'); go('tripManage', id, true); });
     $$('[data-rate]').forEach(b => b.onclick = () => rateModal(b.dataset.rate, id, pm[b.dataset.rate]?.name || 'le passager'));
-    if ($('#go')) $('#go').onclick = async () => { if (!await ask(pend.length ? `Démarrer maintenant ? ${pend.length} demande(s) non traitée(s) seront refusées.` : 'Démarrer le trajet maintenant ?', 'Démarrer')) return; for (const b of pend) await DB.respond(b.id, false); await DB.saveTrip({ id, status: 'en_cours' }); startLive(id); toast('Bon trajet ! Votre position est partagée.'); go('tripManage', id, true); };
+    $$('[data-board]').forEach(b => b.onclick = async () => { b.disabled = true; await DB.markBoarded(b.dataset.board).catch(e => toast(e.message)); toast('Passager à bord.'); go('tripManage', id, true); });
+    if ($('#go')) $('#go').onclick = async () => { if (!await ask(pend.length ? `Démarrer maintenant ? ${pend.length} demande(s) non traitée(s) seront refusées.` : 'Démarrer le trajet maintenant ?', 'Démarrer')) return; await startTrip(id); go('tripManage', id, true); };
+    if ($('#later')) $('#later').onclick = async () => { $('#later').disabled = true; await postpone(id); go('tripManage', id, true); };
     if ($('#end')) $('#end').onclick = async () => { if (!await ask('Terminer ce trajet ?', 'Terminer')) return; await DB.saveTrip({ id, status: 'termine' }); stopLive(); toast('Trajet terminé. Pensez à noter vos passagers.'); go('tripManage', id, true); };
     if ($('#cx')) $('#cx').onclick = async () => { if (!await ask('Annuler ce trajet ? Vos passagers verront qu\'il est annulé.', 'Oui, annuler')) return; await DB.saveTrip({ id, status: 'annule' }); toast('Trajet annulé.'); go('myTrips'); };
   },
@@ -639,7 +705,7 @@ const VIEWS = {
       try { S.me = await DB.saveProfile({ ...me, ...p }); toast('Profil enregistré.'); } catch (e) { toast('Erreur : ' + e.message); }
     };
     if ($('#inst')) $('#inst').onclick = async () => { installEvt.prompt(); installEvt = null; };
-    $('#lo').onclick = async () => { await DB.logout(); stopLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); };
+    $('#lo').onclick = async () => { await DB.logout(); stopLive(); stopPaxLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); };
   }
 };
 
@@ -664,6 +730,7 @@ function renderRouteForm(refit) {
     <div class="row"><div class="fld"><label for="seats">Places offertes</label><select id="seats">${Array.from({ length: Math.max(maxS, 1) }, (_, k) => `<option ${String(k + 1) === String(f.seats || maxS) ? 'selected' : ''}>${k + 1}</option>`).join('')}</select></div>
     <div class="fld"><label for="price">Prix par place (FCFA)</label><input id="price" type="number" inputmode="numeric" step="50" min="0" value="${esc(f.price ?? suggest(r.distance))}"></div></div>
     <div class="fld"><label for="note">Note pour les passagers (facultatif)</label><input id="note" maxlength="120" placeholder="Climatisé, bagages acceptés…" value="${esc(f.note || '')}"></div>
+    <p class="hint">À l'heure du départ, l'application vous demandera de démarrer ou de reporter de 5 min (3 fois au maximum).</p>
     <p class="hint">Prix indicatif : ${fcfa(suggest(r.distance))} pour ${km(r.distance)}. Vous restez libre de le modifier.</p>
     <button id="pub" style="width:100%;margin-top:6px">Publier le trajet</button>`;
   $$('[data-ri]').forEach(b => b.onclick = () => { S.form = readForm(); S.ri = +b.dataset.ri; renderRouteForm(); });
@@ -682,13 +749,37 @@ async function publish() {
 }
 
 // ---------- position en direct du pro ----------
+async function startTrip(id) {
+  for (const b of (await DB.bookingsForTrips([id])).filter(b => b.status === 'en_attente')) await DB.respond(b.id, false);
+  await DB.saveTrip({ id, status: 'en_cours' }); startLive(id); toast('Bon trajet ! Votre position est partagée.');
+}
+async function postpone(id) {
+  try { const n = await DB.postponeTrip(id); toast(`Départ reporté de 5 min (${n}/${MAXREP}). Vos passagers sont prévenus.`); return true; }
+  catch (e) { toast(e.message || 'Report impossible'); return false; }
+}
+// À l'heure du départ : démarrer ou reporter de 5 min (3 fois au maximum)
+function departModal(t) {
+  const left = MAXREP - (t.delay_count || 0);
+  modal(`<h3>C'est l'heure du départ</h3><p class="sub" style="margin:4px 0 10px">${esc(t.from_label)} → ${esc(t.to_label)} · prévu à ${hhmm(t.depart_at)}</p>
+    <p class="hint" style="margin-bottom:10px">${left > 0 ? `Vous pouvez reporter de 5 minutes : encore ${left} report${left > 1 ? 's' : ''} possible${left > 1 ? 's' : ''} sur ${MAXREP}. Vos passagers voient chaque report.` : `Vous avez utilisé vos ${MAXREP} reports : démarrez maintenant ou annulez le trajet.`}</p>
+    <div class="acts"><button id="dGo">Démarrer maintenant</button>${left > 0 ? '<button class="sec" id="dLater">Reporter de 5 min</button>' : '<button class="danger" id="dCx">Annuler le trajet</button>'}</div>`);
+  $('#dGo').onclick = async () => { closeModal(); await startTrip(t.id); go('tripManage', t.id); };
+  if ($('#dLater')) $('#dLater').onclick = async () => { if (await postpone(t.id)) { closeModal(); if (['tripManage', 'myTrips'].includes(S.view)) go(S.view, S.arg, true); } };
+  if ($('#dCx')) $('#dCx').onclick = async () => { closeModal(); if (await ask('Annuler ce trajet ? Vos passagers verront qu\'il est annulé.', 'Oui, annuler')) { await DB.saveTrip({ id: t.id, status: 'annule' }); toast('Trajet annulé.'); go('myTrips'); } };
+}
 function startLive(tid) {
   stopLive();
   watchId = geo.watch(p => {
     if (Date.now() - lastSent < 15e3) return; lastSent = Date.now();
-    DB.saveTrip({ id: tid, cur_lat: +p.coords.latitude.toFixed(5), cur_lng: +p.coords.longitude.toFixed(5) }).catch(() => { });
+    DB.saveTrip({ id: tid, cur_lat: +p.coords.latitude.toFixed(5), cur_lng: +p.coords.longitude.toFixed(5), cur_at: new Date().toISOString() }).catch(() => { });
   }, () => toast('Localisation refusée : vos passagers ne pourront pas vous suivre.'), { enableHighAccuracy: true, maximumAge: 10e3 });
 }
+let paxWatch = null, paxBid = null, paxSent = 0;
+function startPaxLive(bid) {
+  if (paxBid === bid && paxWatch != null) return; stopPaxLive(); paxBid = bid;
+  paxWatch = geo.watch(p => { if (Date.now() - paxSent < 20e3) return; paxSent = Date.now(); DB.sharePax(bid, +p.coords.latitude.toFixed(5), +p.coords.longitude.toFixed(5)).catch(() => { }); }, () => { }, { enableHighAccuracy: true, maximumAge: 15e3 });
+}
+function stopPaxLive() { geo.clear(paxWatch); paxWatch = null; paxBid = null; }
 function stopLive() { geo.clear(watchId); watchId = null; }
 
 // ---------- notifications (vérification toutes les 15 s) ----------
@@ -707,10 +798,20 @@ async function poll() {
     if (S.me.role === 'pro') {
       const ts = (await DB.myTrips(S.me.id)).filter(t => ['publie', 'en_cours'].includes(t.status));
       const pend = (await DB.bookingsForTrips(ts.map(t => t.id))).filter(b => b.status === 'en_attente').length;
+      const due = ts.find(t => t.status === 'publie' && new Date(t.depart_at) <= Date.now() && snap['dp' + t.id] !== t.depart_at);
+      if (due && !$('#modal.on')) { snap['dp' + due.id] = due.depart_at; try { navigator.vibrate?.([300, 150, 300]); } catch (e) { } departModal(due); }
       if (snap.pend != null && pend > snap.pend) toast('Nouvelle demande de réservation !');
       snap.pend = pend; badge('myTrips', pend);
     } else {
       const bs = await DB.myBookings(S.me.id); let n = 0;
+      const act = bs.filter(b => b.status === 'acceptee' && !b.boarded_at);
+      if (act.length) {
+        const ts = await DB.tripsByIds(act.map(b => b.trip_id));
+        for (const t of ts) { const d = 'd' + t.id; if (snap[d] && snap[d] !== t.depart_at && t.delay_count) toast(`Votre chauffeur a reporté le départ de 5 min (${t.delay_count}/${MAXREP}) : départ à ${hhmm(t.depart_at)}.`); snap[d] = t.depart_at; }
+        for (const t of ts) { const k = 't' + t.id; if (snap[k] && snap[k] !== t.status && t.status === 'en_cours') toast('Votre chauffeur a démarré le trajet : suivez son arrivée.'); snap[k] = t.status; }
+        const live = act.find(b => { const t = ts.find(x => x.id === b.trip_id); return t && (t.status === 'en_cours' || (t.status === 'publie' && new Date(t.depart_at) - Date.now() < 45 * 60e3)); });
+        live ? startPaxLive(live.id) : stopPaxLive();
+      } else stopPaxLive();
       for (const b of bs) { const o = snap[b.id]; if (o && o !== b.status) { n++; toast(b.status === 'acceptee' ? 'Votre réservation est confirmée !' : b.status === 'refusee' ? 'Votre demande a été refusée. Essayez un autre pro.' : 'Réservation mise à jour.'); } snap[b.id] = b.status; }
       badge('bookings', bs.filter(b => b.status === 'acceptee' && b.created_at > new Date(Date.now() - 864e5).toISOString()).length);
     }
