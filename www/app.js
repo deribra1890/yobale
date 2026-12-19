@@ -209,8 +209,17 @@ async function finishLogin() {
 const mk = (c, t) => L.divIcon({ className: '', html: `<div class="mk" style="background:${c}">${t}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
 const carIcon = L.divIcon({ className: '', html: '<div class="car"></div>', iconSize: [32, 32], iconAnchor: [16, 16] });
 function initMap() {
-  map = L.map('map', { zoomControl: false }).setView(DAKAR, 13);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap' }).addTo(map);
+  map = L.map('map', { zoomControl: false, maxZoom: 20 }).setView(DAKAR, 13);
+  // Carte vectorielle nette (OpenFreeMap, gratuite, sans clé). Sans WebGL : carte OpenStreetMap classique.
+  let vec = false;
+  try {
+    const c = document.createElement('canvas'), gl = c.getContext('webgl2') || c.getContext('webgl');
+    if (gl && L.maplibreGL && window.maplibregl) {
+      L.maplibreGL({ style: C.MAP_STYLE || 'https://tiles.openfreemap.org/styles/liberty', attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> © <a href="https://www.openmaptiles.org/" target="_blank">OpenMapTiles</a> © <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>' }).addTo(map);
+      vec = true;
+    }
+  } catch (e) { console.warn(e); }
+  if (!vec) L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, detectRetina: true, attribution: '© OpenStreetMap' }).addTo(map);
   L.control.zoom({ position: 'topright' }).addTo(map);
   lay = L.layerGroup().addTo(map); pl = L.layerGroup().addTo(map);
   map.on('click', e => onMapClick(e.latlng));
