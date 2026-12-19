@@ -40,6 +40,9 @@ if (NATIVE) document.addEventListener('click', e => { const a = e.target.closest
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3500); }
 
 const PLACES = [["Plateau – Place de l'Indépendance", 14.6681, -17.4316], ["Almadies", 14.7453, -17.5136], ["Parcelles Assainies", 14.7636, -17.4430], ["Pikine", 14.7547, -17.3963], ["Aéroport LSS Yoff", 14.7397, -17.4902], ["Médina", 14.6862, -17.4497], ["Ouakam", 14.7225, -17.4893], ["Grand Yoff", 14.7339, -17.4573], ["Liberté 6", 14.7271, -17.4652], ["Guédiawaye", 14.7769, -17.3936], ["UCAD", 14.6920, -17.4630], ["Rufisque", 14.7167, -17.2667], ["Keur Massar", 14.7833, -17.3167], ["Diamniadio", 14.7236, -17.1844], ["Aéroport AIBD", 14.6700, -17.0733], ["Thiès", 14.7910, -16.9359], ["Mbour", 14.4167, -16.9667], ["Touba", 14.8500, -15.8833], ["Saint-Louis", 16.0333, -16.5000], ["Kaolack", 14.1500, -16.0667]];
+// Yobalé Région : les 14 régions du Sénégal (chef-lieu)
+const REGIONS = [['Dakar', 14.6928, -17.4467], ['Thiès', 14.7910, -16.9359], ['Diourbel', 14.6550, -16.2314], ['Fatick', 14.3390, -16.4111], ['Kaolack', 14.1500, -16.0667], ['Kaffrine', 14.1059, -15.5508], ['Kolda', 12.8939, -14.9411], ['Louga', 15.6144, -16.2286], ['Matam', 15.6559, -13.2554], ['Saint-Louis', 16.0179, -16.4896], ['Sédhiou', 12.7081, -15.5569], ['Tambacounda', 13.7707, -13.6673], ['Kédougou', 12.5579, -12.1747], ['Ziguinchor', 12.5681, -16.2719]];
+const regionOf = n => REGIONS.find(r => r[0] === n) || REGIONS[1];
 const CARS = ['Taxi', 'Clando', 'Berline', '7 places', 'Minibus', 'Moto Jakarta'];
 const STL = { a_bord: 'À bord', en_attente: 'En attente', acceptee: 'Confirmée', refusee: 'Refusée', annulee: 'Annulée', publie: 'Publié', en_cours: 'En route', termine: 'Terminé', annule: 'Trajet annulé' };
 
@@ -86,10 +89,10 @@ async function getRoutes(a, b) {
   if (j.code !== 'Ok' || !j.routes?.length) throw new Error(j.message || 'Itinéraire introuvable');
   return j.routes.map(x => ({ coords: thin(x.geometry.coordinates.map(([lo, la]) => [+la.toFixed(5), +lo.toFixed(5)])), distance: x.distance, duration: x.duration }));
 }
-async function geocode(v) {
+async function geocode(v, bias) {
   const lv = v.toLowerCase(), loc = PLACES.filter(p => p[0].toLowerCase().includes(lv)).map(p => ({ label: p[0], lat: p[1], lng: p[2] }));
   let web = [];
-  try { const r = await fetch(`${NOMI}/search?format=json&limit=6&countrycodes=sn&accept-language=fr&viewbox=-17.6,14.95,-16.9,14.55&q=${encodeURIComponent(v)}`); web = (await r.json()).map(x => ({ label: x.display_name.split(',').slice(0, 3).join(','), lat: +x.lat, lng: +x.lon })); } catch (e) { }
+  try { const r = await fetch(`${NOMI}/search?format=json&limit=6&countrycodes=sn&accept-language=fr&viewbox=${bias ? `${bias[2] - .7},${bias[1] + .7},${bias[2] + .7},${bias[1] - .7}` : '-17.6,14.95,-16.9,14.55'}&q=${encodeURIComponent(v)}`); web = (await r.json()).map(x => ({ label: x.display_name.split(',').slice(0, 3).join(','), lat: +x.lat, lng: +x.lon })); } catch (e) { }
   return [...loc, ...web].slice(0, 8);
 }
 async function reverse(lat, lng) {
@@ -140,6 +143,7 @@ const Local = {
   async setVerif(id, status, note) { const ps = LS.get('profiles', []), x = ps.find(p => p.id === id); if (x) { x.verif = status; x.verif_note = note || null; LS.set('profiles', ps); } },
   async profiles(ids) { return LS.get('profiles', []).filter(p => ids.includes(p.id)); },
   async openTrips() { const lim = Date.now() - 30 * 60e3; return LS.get('trips', []).filter(t => t.status === 'en_cours' || (t.status === 'publie' && new Date(t.depart_at) > lim)); },
+  async regionTrips() { const lim = Date.now() - 30 * 60e3; return LS.get('trips', []).filter(t => t.kind === 'region' && t.status === 'publie' && t.seats_left > 0 && new Date(t.depart_at) > lim).sort((x, y) => new Date(x.depart_at) - new Date(y.depart_at)); },
   async myTrips(id) { return LS.get('trips', []).filter(t => t.driver_id === id).sort((a, b) => new Date(b.depart_at) - new Date(a.depart_at)).slice(0, 30); },
   async trip(id) { return LS.get('trips', []).find(t => t.id === id); },
   async tripsByIds(ids) { return LS.get('trips', []).filter(t => ids.includes(t.id)); },
@@ -182,6 +186,14 @@ function seed() {
       ts.push({ id: uid(), driver_id: id, from_label: a[0], to_label: b[0], from_lat: a[1], from_lng: a[2], to_lat: b[1], to_lng: b[2], route: line([a[1], a[2]], [b[1], b[2]]), distance_m: Math.round(dist([a[1], a[2]], [b[1], b[2]]) * 1.3), duration_s: Math.round(dist([a[1], a[2]], [b[1], b[2]]) / 6), depart_at: nowIso(), seats, seats_left: seats, price, note: 'Trajet exemple (démo)', status: 'publie', demo: true, h, created_at: nowIso() });
     });
     LS.set('profiles', ps); LS.set('seeded', 1);
+  }
+  if (!LS.get('seeded_rg', 0)) {
+    const drv = LS.get('profiles', []).filter(p => p.demo), P2 = n => PLACES.find(p => p[0] === n);
+    [['Parcelles Assainies', 'Thiès', 'Thiès', 18, 6, 2500], ['Guédiawaye', 'Touba', 'Diourbel', 22, 3, 5000], ['Plateau – Place de l\'Indépendance', 'Saint-Louis', 'Saint-Louis', 44, 4, 7000], ['Rufisque', 'Mbour', 'Thiès', 27, 7, 2000]].forEach(([f, to, region, h, seats, price], i) => {
+      const a = P2(f), b = P2(to); if (!a || !b || !drv[i]) return;
+      ts.push({ id: uid(), driver_id: drv[i].id, kind: 'region', region, from_label: a[0], to_label: b[0], from_lat: a[1], from_lng: a[2], to_lat: b[1], to_lng: b[2], route: line([a[1], a[2]], [b[1], b[2]]), distance_m: Math.round(dist([a[1], a[2]], [b[1], b[2]]) * 1.25), duration_s: Math.round(dist([a[1], a[2]], [b[1], b[2]]) * 1.25 / 18), depart_at: nowIso(), seats, seats_left: seats, price, note: 'Voyage exemple (démo)', status: 'publie', demo: true, h, created_at: nowIso() });
+    });
+    LS.set('seeded_rg', 1);
   }
   // les exemples repartent toujours dans 1 à 3 h
   ts.forEach(t => { if (t.demo && new Date(t.depart_at) < Date.now() + 20 * 60e3) { const d = new Date(Date.now() + (t.h || 1) * 36e5); d.setMinutes(Math.round(d.getMinutes() / 15) * 15, 0, 0); t.depart_at = d.toISOString(); t.status = 'publie'; t.seats_left = t.seats; } });
@@ -238,6 +250,7 @@ function Remote(sb) {
     pendingVerifs: () => q(sb.from('profiles').select('*').eq('role', 'pro').eq('verif', 'soumis').order('created_at')),
     setVerif: (id, status, note) => q(sb.rpc('set_verif', { pro: id, status, note: note || null })),
     openTrips: () => q(sb.from('trips').select('*').or(`and(status.eq.publie,depart_at.gte.${new Date(Date.now() - 30 * 60e3).toISOString()}),status.eq.en_cours`).limit(500)),
+    regionTrips: () => q(sb.from('trips').select('*').eq('kind', 'region').eq('status', 'publie').gt('seats_left', 0).gte('depart_at', new Date(Date.now() - 30 * 60e3).toISOString()).order('depart_at').limit(300)),
     myTrips: id => q(sb.from('trips').select('*').eq('driver_id', id).order('depart_at', { ascending: false }).limit(30)),
     trip: id => q(sb.from('trips').select('*').eq('id', id).single()),
     tripsByIds: ids => ids.length ? q(sb.from('trips').select('*').in('id', ids)) : [],
@@ -396,7 +409,7 @@ function bindFields() {
     inp.oninput = () => {
       clearTimeout(tm); const v = inp.value.trim(); if (v.length < 2) { box.hidden = true; return; }
       tm = setTimeout(async () => {
-        const r = await geocode(v); box.innerHTML = '';
+        const r = await geocode(v, S.view === 'regionTrip' && k === 'to' ? regionOf(S.region) : null); box.innerHTML = '';
         (r.length ? r : [{ label: 'Aucun résultat' }]).forEach(o => { const d = document.createElement('div'); d.textContent = o.label; if (o.lat != null) d.onclick = () => { box.hidden = true; setPlace(k, o); }; box.append(d); });
         box.hidden = false;
       }, 400);
@@ -409,7 +422,7 @@ function bindFields() {
 function setPlace(k, o) {
   S[k] = { lat: +o.lat, lng: +o.lng, label: o.label }; LS.set(k, S[k]);
   const i = $('#f_' + k); if (i) i.value = o.label;
-  drawPlaces(); if (S.view === 'newTrip') { S.form = null; calcRoute(); }
+  drawPlaces(); if (['newTrip', 'regionTrip'].includes(S.view)) { S.form = null; calcRoute(); }
 }
 function useGps(k, quiet) {
   geo.get(async p => {
@@ -418,7 +431,7 @@ function useGps(k, quiet) {
   }, () => quiet || toast('Autorisez la localisation dans les réglages du navigateur.'), { enableHighAccuracy: true, timeout: 10e3 });
 }
 async function onMapClick(ll) {
-  if (!['search', 'newTrip'].includes(S.view)) return;
+  if (!['search', 'newTrip', 'regionTrip'].includes(S.view)) return;
   const k = S.pick || (S.from ? 'to' : 'from'); S.pick = null; $('#sheet').classList.remove('min');
   setPlace(k, { lat: ll.lat, lng: ll.lng, label: 'Point sur la carte' });
   $$('[data-pick]').forEach(x => x.classList.remove('on'));
@@ -426,9 +439,9 @@ async function onMapClick(ll) {
 }
 
 // ---------- interface ----------
-const TABS = { user: [['search', '⌕', 'Rechercher'], ['bookings', '▤', 'Réservations'], ['profile', '◉', 'Profil']], pro: [['newTrip', '+', 'Nouveau trajet'], ['myTrips', '▤', 'Mes trajets'], ['profile', '◉', 'Profil']] };
+const TABS = { user: [['search', '⌕', 'Ville'], ['region', '⇢', 'Région'], ['bookings', '▤', 'Réservations'], ['profile', '◉', 'Profil']], pro: [['newTrip', '+', 'Ville'], ['regionTrip', '⇢', 'Région'], ['myTrips', '▤', 'Trajets'], ['profile', '◉', 'Profil']] };
 const ADMIN_TABS = [['codes', '#', 'Codes'], ['admin', '✓', 'Pièces']];
-const ROOT = { tripDetail: 'search', results: 'search', bookingDetail: 'bookings', tripManage: 'myTrips', verify: 'newTrip' };
+const ROOT = { regionDetail: 'region', tripDetail: 'search', results: 'search', bookingDetail: 'bookings', tripManage: 'myTrips', verify: 'newTrip' };
 function sheet(h) { const s = $('#sheet'); s.innerHTML = '<div class="grab" id="grab" aria-label="Agrandir ou réduire"></div>' + h; s.classList.remove('min'); $('#grab').onclick = () => s.classList.toggle('min'); }
 function badge(v, n) { const b = $(`#nav [data-v="${v}"] .nb`); if (b) { b.textContent = n; b.hidden = !n; } }
 async function go(view, arg, quiet) {
@@ -485,7 +498,7 @@ const VIEWS = {
     sheet('<h3>Recherche des pros…</h3>'); drawPlaces();
     const trips = await DB.openTrips(), ok = [], near = [];
     for (const t of trips) {
-      if (t.driver_id === S.me.id || t.seats_left < 1 || !t.route?.length) continue;
+      if (t.kind === 'region' || t.driver_id === S.me.id || t.seats_left < 1 || !t.route?.length) continue;
       const a = nearest(t.route, S.from), b = nearest(t.route, S.to);
       if (a.i + a.t >= b.i + b.t) continue; // mauvais sens
       const m = Math.max(a.d, b.d);
@@ -590,7 +603,58 @@ const VIEWS = {
     if ($('#rate')) $('#rate').onclick = () => rateModal(t.driver_id, t.id, p?.name || 'le pro');
   },
 
+  // ===== YOBALÉ RÉGION (passager) =====
+  async region() {
+    sheet('<h3>Yobalé Région</h3><p class="hint">Chargement des départs…</p>');
+    const all = (await DB.regionTrips()).filter(t => t.driver_id !== S.me.id), drv = await profMap(all.map(t => t.driver_id)), f = S.rf || '';
+    const counts = {}; all.forEach(t => counts[t.region] = (counts[t.region] || 0) + 1);
+    const list = all.filter(t => !f || t.region === f);
+    const day = d => { const t0 = new Date(); t0.setHours(0, 0, 0, 0); const x = new Date(d); x.setHours(0, 0, 0, 0); const n = Math.round((x - t0) / 864e5); return n === 0 ? "Aujourd'hui" : n === 1 ? 'Demain' : new Date(d).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); };
+    let last = '';
+    const rows = list.map(t => { const d = day(t.depart_at), h = d !== last ? `<h4>${d}</h4>` : '', p = drv[t.driver_id]; last = d; return h + `<div class="item" data-rt="${t.id}"><div class="pic rg">${hhmm(t.depart_at)}</div><div class="i"><b>${esc(t.from_label)} → ${esc(t.to_label)}</b><small><span class="badge">${esc(t.region)}</span> · <b class="inl">${t.seats_left} place${t.seats_left > 1 ? 's' : ''} restante${t.seats_left > 1 ? 's' : ''}</b> · ${fcfa(t.price)}</small><small>${esc(p?.name || 'Pro')}${p?.verif === 'valide' ? ' · ✓ Vérifié' : ''} · ${km(t.distance_m)} · ${mins(t.duration_s)}${t.delay_count ? ` · reporté ${t.delay_count}/${MAXREP}` : ''}</small></div></div>`; }).join('');
+    lay.clearLayers(); list.forEach(t => routeLine(t.route, { weight: 3, opacity: .5 }));
+    sheet(`<h3>Yobalé Région</h3><div class="sub">Tous les voyages programmés par les pros vers les régions du Sénégal.</div>
+      <div class="chips"><button class="chip2 ${!f ? 'on' : ''}" data-rf="">Toutes (${all.length})</button>${Object.keys(counts).sort().map(r => `<button class="chip2 ${f === r ? 'on' : ''}" data-rf="${esc(r)}">${esc(r)} (${counts[r]})</button>`).join('')}</div>
+      ${rows || '<p class="hint">Aucun départ programmé pour le moment. Revenez bientôt : les pros publient leurs voyages à l\'avance.</p>'}`);
+    if (list.length) fit(list.flatMap(t => [[t.from_lat, t.from_lng], [t.to_lat, t.to_lng]]));
+    $$('[data-rf]').forEach(b => b.onclick = () => { S.rf = b.dataset.rf; go('region'); });
+    $$('[data-rt]').forEach(e => e.onclick = () => go('regionDetail', e.dataset.rt));
+  },
+  async regionDetail(id) {
+    const t = await DB.trip(id); if (!t) return go('region');
+    const p = (await profMap([t.driver_id]))[t.driver_id];
+    lay.clearLayers(); routeLine(t.route);
+    L.marker([t.from_lat, t.from_lng], { icon: mk('#0f7a4f', 'A') }).addTo(lay).bindTooltip('Départ'); L.marker([t.to_lat, t.to_lng], { icon: mk('#d93025', 'B') }).addTo(lay).bindTooltip('Arrivée');
+    const mine = (await DB.myBookings(S.me.id)).find(b => b.trip_id === t.id && ['en_attente', 'acceptee'].includes(b.status));
+    const max = Math.min(t.seats_left, 6);
+    sheet(`<div class="item" style="cursor:default">${pic(p)}<div class="i"><b>${esc(p?.name || 'Pro')} <span class="badge">PRO</span>${vBadge(p)}${stars(p)}</b><small>${esc(p?.vehicle || 'Véhicule')} ${p?.plate ? '· ' + esc(p.plate) : ''}</small></div></div>
+      <dl class="kv"><dt>Région</dt><dd>${esc(t.region)}</dd><dt>Départ</dt><dd><b>${when(t.depart_at)}</b>${t.delay_count ? ` (reporté ${t.delay_count}/${MAXREP})` : ''}</dd><dt>Lieu de départ</dt><dd>${esc(t.from_label)}</dd><dt>Destination</dt><dd>${esc(t.to_label)}</dd><dt>Itinéraire</dt><dd>${km(t.distance_m)} · environ ${mins(t.duration_s)}</dd><dt>Places restantes</dt><dd><b>${t.seats_left}</b> sur ${t.seats}</dd><dt>Prix</dt><dd><b>${fcfa(t.price)}</b> par place</dd>${t.note ? `<dt>Note</dt><dd>${esc(t.note)}</dd>` : ''}</dl>
+      ${mine ? `<p>Vous avez déjà une réservation : ${stTag(mine.status)}</p><button class="sec" id="seeB" style="width:100%;margin-top:8px">Voir ma réservation</button>`
+        : `<div class="row" style="align-items:end"><div class="fld" style="flex:0 0 100px"><label for="nb">Places</label><select id="nb">${Array.from({ length: max }, (_, k) => `<option>${k + 1}</option>`).join('')}</select></div><div class="fld"><button id="bk">Réserver ma place</button></div></div><p class="hint">Rendez-vous au lieu de départ. Le pro confirme votre demande ; paiement au conducteur.</p>`}
+      ${contact(p, `Bonjour, je souhaite réserver pour le voyage ${t.from_label} → ${t.to_label} du ${when(t.depart_at)} (Yobalé Région).`)}
+      <button class="ghost" id="bk2" style="margin-top:8px">← Tous les départs</button>`);
+    fit([[t.from_lat, t.from_lng], [t.to_lat, t.to_lng]]);
+    $('#bk2').onclick = () => go('region');
+    if (mine) $('#seeB').onclick = () => go('bookingDetail', mine.id);
+    else $('#bk').onclick = async () => {
+      $('#bk').disabled = true;
+      try { const b = await DB.book({ trip_id: t.id, passenger_id: S.me.id, seats: +$('#nb').value, pickup_lat: t.from_lat, pickup_lng: t.from_lng, pickup_label: t.from_label, drop_lat: t.to_lat, drop_lng: t.to_lng, drop_label: t.to_label }); snap[b.id] = b.status; toast('Demande envoyée ! Le pro va confirmer.'); go('bookingDetail', b.id); }
+      catch (e) { toast('Réservation impossible : ' + e.message); $('#bk').disabled = false; }
+    };
+  },
+
   // ===== PRO =====
+  regionTrip() {
+    if (!docsOk(S.me)) return VIEWS.verify(true);
+    const rg = S.region || 'Thiès';
+    sheet(`<h3>Yobalé Région</h3><div class="sub">Programmez un voyage vers une région : date et heure, itinéraire et adresse d'arrivée. Les passagers voient tous les départs programmés.</div>
+      <div class="fld"><label for="rg">Région de destination</label><select id="rg">${REGIONS.map(([n]) => `<option ${n === rg ? 'selected' : ''}>${n}</option>`).join('')}</select></div>
+      ${fieldHTML('from', 'Lieu de départ', 'Ma position, une gare routière…')}${fieldHTML('to', `Adresse de destination (${esc(rg)})`, 'Quartier, gare routière, adresse…')}<div id="routeBox"></div>`);
+    $('#rg').onchange = () => { S.region = $('#rg').value; S.to = null; LS.del('to'); S.routes = null; S.form = null; const r0 = regionOf(S.region); VIEWS.regionTrip(); map.setView([r0[1], r0[2]], 11); };
+    bindFields(); drawPlaces();
+    if (S.from && S.to) { if (S.routes) renderRouteForm(); else calcRoute(); }
+    else if (!S.from && !S.gpsAsked) { S.gpsAsked = 1; useGps('from', true); }
+  },
   newTrip() {
     if (!docsOk(S.me)) return VIEWS.verify(true);
     sheet(`<h3>Publier un trajet</h3><div class="sub">Choisissez votre départ et votre destination : l'itinéraire est calculé avec OpenStreetMap. Les passagers à moins de ${R} m de votre parcours pourront réserver.</div>${fieldHTML('from', 'Départ', 'Ma position ou un lieu')}${fieldHTML('to', 'Destination', 'Où allez-vous ?')}<div id="routeBox"></div>`);
@@ -601,7 +665,7 @@ const VIEWS = {
   async myTrips() {
     const ts = await DB.myTrips(S.me.id), bs = await DB.bookingsForTrips(ts.map(t => t.id));
     sheet(`<h3>Mes trajets</h3><div class="sub">Gérez les demandes, démarrez et terminez vos trajets.</div>
-      ${ts.length ? ts.map(t => { const pend = bs.filter(b => b.trip_id === t.id && b.status === 'en_attente').length; return `<div class="item" data-t="${t.id}"><div class="pic">${t.seats - t.seats_left}/${t.seats}</div><div class="i"><b>${esc(t.to_label)} ${stTag(t.status)} ${pend ? `<span class="badge">${pend} demande${pend > 1 ? 's' : ''}</span>` : ''}</b><small>De ${esc(t.from_label)}</small><small>${when(t.depart_at)} · ${fcfa(t.price)} / place</small></div></div>`; }).join('') : '<p class="hint">Vous n\'avez pas encore publié de trajet.</p>'}
+      ${ts.length ? ts.map(t => { const pend = bs.filter(b => b.trip_id === t.id && b.status === 'en_attente').length; return `<div class="item" data-t="${t.id}"><div class="pic">${t.seats - t.seats_left}/${t.seats}</div><div class="i"><b>${t.kind === 'region' ? `<span class="badge">${esc(t.region)}</span> ` : ''}${esc(t.to_label)} ${stTag(t.status)} ${pend ? `<span class="badge">${pend} demande${pend > 1 ? 's' : ''}</span>` : ''}</b><small>De ${esc(t.from_label)}</small><small>${when(t.depart_at)} · ${fcfa(t.price)} / place</small></div></div>`; }).join('') : '<p class="hint">Vous n\'avez pas encore publié de trajet.</p>'}
       <button id="nt" style="width:100%;margin-top:6px">Publier un nouveau trajet</button>`);
     $$('[data-t]').forEach(e => e.onclick = () => go('tripManage', e.dataset.t));
     $('#nt').onclick = () => go('newTrip');
@@ -717,7 +781,7 @@ async function calcRoute() {
   catch (e) { box.innerHTML = '<p class="err">Impossible de calculer l\'itinéraire. Vérifiez votre connexion.</p><button class="sec" id="rr">Réessayer</button>'; $('#rr').onclick = calcRoute; return; }
   renderRouteForm(true);
 }
-function defaultDepart() { const d = new Date(Date.now() + 30 * 60e3); d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0); return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}`; }
+function defaultDepart(tomorrow) { const d = new Date(Date.now() + 30 * 60e3); d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0); if (tomorrow) { d.setTime(Date.now() + 864e5); d.setHours(7, 0, 0, 0); } return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}:${p2(d.getMinutes())}`; }
 function readForm() { return { dep: $('#dep')?.value, seats: $('#seats')?.value, price: $('#price')?.value, note: $('#note')?.value }; }
 function renderRouteForm(refit) {
   const box = $('#routeBox'); if (!box || !S.routes) return;
@@ -726,13 +790,13 @@ function renderRouteForm(refit) {
   const r = S.routes[S.ri]; routeLine(r.coords, { weight: 6 });
   const f = S.form || {}, maxS = S.me.seats || 4;
   box.innerHTML = `<h4>Choisissez votre parcours</h4><div class="alts">${S.routes.map((x, i) => `<button class="alt ${i === S.ri ? 'on' : ''}" data-ri="${i}">${i ? 'Variante ' + i : 'Le plus rapide'}<br>${km(x.distance)} · ${mins(x.duration)}</button>`).join('')}</div>
-    <div class="fld"><label for="dep">Heure de départ</label><input type="datetime-local" id="dep" value="${esc(f.dep || defaultDepart())}"></div>
+    <div class="fld"><label for="dep">${S.view === 'regionTrip' ? 'Date et heure de départ' : 'Heure de départ'}</label><input type="datetime-local" id="dep" value="${esc(f.dep || (S.view === 'regionTrip' ? defaultDepart(true) : defaultDepart()))}"></div>
     <div class="row"><div class="fld"><label for="seats">Places offertes</label><select id="seats">${Array.from({ length: Math.max(maxS, 1) }, (_, k) => `<option ${String(k + 1) === String(f.seats || maxS) ? 'selected' : ''}>${k + 1}</option>`).join('')}</select></div>
     <div class="fld"><label for="price">Prix par place (FCFA)</label><input id="price" type="number" inputmode="numeric" step="50" min="0" value="${esc(f.price ?? suggest(r.distance))}"></div></div>
     <div class="fld"><label for="note">Note pour les passagers (facultatif)</label><input id="note" maxlength="120" placeholder="Climatisé, bagages acceptés…" value="${esc(f.note || '')}"></div>
     <p class="hint">À l'heure du départ, l'application vous demandera de démarrer ou de reporter de 5 min (3 fois au maximum).</p>
     <p class="hint">Prix indicatif : ${fcfa(suggest(r.distance))} pour ${km(r.distance)}. Vous restez libre de le modifier.</p>
-    <button id="pub" style="width:100%;margin-top:6px">Publier le trajet</button>`;
+    <button id="pub" style="width:100%;margin-top:6px">${S.view === 'regionTrip' ? `Programmer le voyage vers ${esc(S.region || 'Thiès')}` : 'Publier le trajet'}</button>`;
   $$('[data-ri]').forEach(b => b.onclick = () => { S.form = readForm(); S.ri = +b.dataset.ri; renderRouteForm(); });
   $('#pub').onclick = publish;
   if (refit) fit(r.coords.filter((_, i) => i % 10 === 0).concat([r.coords[r.coords.length - 1]]));
@@ -743,7 +807,7 @@ async function publish() {
   if (!(price >= 0)) return toast('Indiquez un prix valide.');
   $('#pub').disabled = true;
   try {
-    await DB.saveTrip({ driver_id: S.me.id, from_label: S.from.label, to_label: S.to.label, from_lat: S.from.lat, from_lng: S.from.lng, to_lat: S.to.lat, to_lng: S.to.lng, route: r.coords, distance_m: Math.round(r.distance), duration_s: Math.round(r.duration), depart_at: dep.toISOString(), seats: +f.seats, seats_left: +f.seats, price, note: f.note?.trim() || null, status: 'publie' });
+    await DB.saveTrip({ driver_id: S.me.id, from_label: S.from.label, to_label: S.to.label, from_lat: S.from.lat, from_lng: S.from.lng, to_lat: S.to.lat, to_lng: S.to.lng, route: r.coords, distance_m: Math.round(r.distance), duration_s: Math.round(r.duration), depart_at: dep.toISOString(), seats: +f.seats, seats_left: +f.seats, price, note: f.note?.trim() || null, status: 'publie', kind: S.view === 'regionTrip' ? 'region' : 'ville', region: S.view === 'regionTrip' ? (S.region || 'Thiès') : null });
     S.routes = null; S.form = null; toast(`Trajet publié ! Visible des passagers à moins de ${R} m de votre parcours.`); go('myTrips');
   } catch (e) { toast('Publication impossible : ' + e.message); $('#pub').disabled = false; }
 }
@@ -824,7 +888,7 @@ async function start(me) {
   S.me = me;
   $('#auth').classList.remove('on'); $('#home').classList.add('on');
   $('#modeChip').textContent = DB.online ? '' : 'démo';
-  const tabs = [...TABS[me.role]]; if (isAdmin(me)) tabs.splice(2, 0, ...ADMIN_TABS);
+  const tabs = [...TABS[me.role]]; if (isAdmin(me)) tabs.splice(tabs.length - 1, 0, ...ADMIN_TABS);
   $('#nav').innerHTML = tabs.map(([v, i, l]) => `<button data-v="${v}"><i>${i}</i>${l}<span class="nb" hidden></span></button>`).join('');
   $$('#nav button').forEach(b => b.onclick = () => go(b.dataset.v));
   if (!map) initMap(); setTimeout(() => map.invalidateSize(), 50);
