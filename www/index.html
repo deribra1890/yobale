@@ -1,0 +1,106 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Yobalé</title>
+<meta name="description" content="Covoiturage au Sénégal : trouvez un pro qui passe à moins de 100 m de votre départ et de votre destination.">
+<meta name="theme-color" content="#0f7a4f">
+<meta property="og:title" content="Yobalé – covoiturage au Sénégal">
+<meta property="og:description" content="Trouvez quelqu'un qui va là où vous allez.">
+<link rel="icon" href="icon.svg"><link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="lib/leaflet.css">
+<link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<style>
+:root{--g:#0f7a4f;--g2:#e7f4ee;--ink:#1b1f1d;--mut:#6b726f;--bg:#f7f6f2;--y:#f2b21b;--r:#b3261e;--sb:env(safe-area-inset-bottom);--st:env(safe-area-inset-top)}
+*{box-sizing:border-box;margin:0;min-width:0}
+body{font-family:Satoshi,system-ui,sans-serif;color:var(--ink);background:#ddd;height:100dvh;display:flex;justify-content:center;overflow:hidden}
+.app{width:100%;max-width:480px;height:100dvh;background:var(--bg);position:relative;overflow:hidden}
+.screen{position:absolute;inset:0;display:none;flex-direction:column}.screen.on{display:flex}
+#auth{padding:calc(40px + var(--st)) 24px 24px;gap:16px;background:linear-gradient(180deg,var(--g) 0 34%,var(--bg) 34%);overflow:auto}
+.brand{color:#fff;font-size:40px;font-weight:700;letter-spacing:-1px}.tag{color:#d6efe3;margin-bottom:24px}
+.card{background:#fff;border-radius:16px;padding:20px;box-shadow:0 8px 30px #0001;display:flex;flex-direction:column;gap:12px}
+label{font-size:13px;color:var(--mut);font-weight:500}
+.phone{display:flex;border:1.5px solid #ddd;border-radius:10px;overflow:hidden}.phone span{padding:14px;background:#f1f1ee;font-weight:700}
+input,select{font:inherit;font-size:16px;border:1.5px solid #ddd;border-radius:10px;padding:12px;width:100%;outline:none;background:#fff;color:var(--ink)}.phone input{border:0}
+input:focus,select:focus{border-color:var(--g)}
+button{font:inherit;font-weight:700;border:0;border-radius:10px;padding:14px;background:var(--g);color:#fff;font-size:16px;cursor:pointer}
+button:disabled{opacity:.5}button.ghost{background:transparent;color:var(--g);padding:6px}
+button.sec,a.sec{background:var(--g2);color:var(--g)}button.danger{background:#fde8e6;color:var(--r)}
+.err{color:var(--r);font-size:13px;min-height:16px}.hint{font-size:13px;color:var(--mut)}
+.seg{display:flex;background:#f1f1ee;border-radius:10px;padding:4px}.seg button{flex:1;background:none;color:var(--mut);padding:10px}.seg button.on{background:#fff;color:var(--ink);box-shadow:0 1px 4px #0002}
+#map{position:absolute;left:0;right:0;top:0;bottom:calc(64px + var(--sb))}
+.leaflet-top.leaflet-right{top:calc(60px + var(--st))}
+.topbar{position:absolute;top:calc(12px + var(--st));left:12px;right:12px;z-index:600;display:flex;justify-content:space-between;pointer-events:none}
+.chip{pointer-events:auto;background:#fff;border-radius:12px;box-shadow:0 4px 16px #0002;padding:10px 14px;font-weight:700;color:var(--g);font-size:15px}
+.chip small{color:var(--mut);font-weight:500;margin-left:6px}
+.sheet{position:absolute;left:0;right:0;bottom:calc(64px + var(--sb));z-index:600;background:#fff;border-radius:20px 20px 0 0;box-shadow:0 -6px 24px #0002;padding:6px 16px 16px;max-height:60%;overflow:auto;transition:max-height .25s}
+.sheet.min{max-height:96px;overflow:hidden}
+.grab{width:100%;height:22px;display:grid;place-items:center;cursor:pointer}.grab::after{content:"";width:40px;height:4px;background:#ddd;border-radius:4px}
+.sheet h3{font-size:18px}.sub{font-size:13px;color:var(--mut);margin:2px 0 12px}
+.nav{position:absolute;left:0;right:0;bottom:0;height:calc(64px + var(--sb));padding-bottom:var(--sb);background:#fff;border-top:1px solid #eee;display:flex;z-index:700}
+.nav button{flex:1;background:none;color:var(--mut);border-radius:0;font-size:12px;padding:8px 2px;position:relative}
+.nav button.on{color:var(--g)}.nav i{display:block;font-style:normal;font-size:20px;line-height:1.2}
+.nb{position:absolute;top:4px;left:calc(50% + 6px);background:var(--r);color:#fff;font-size:11px;border-radius:9px;padding:1px 6px}
+.fld{position:relative;display:flex;flex-direction:column;gap:4px;margin-bottom:10px;flex:1}
+.frow{display:flex;gap:6px}.frow input{flex:1}
+.ic{background:var(--g2);color:var(--g);width:46px;flex:none;padding:0;font-size:20px}.ic.on{background:var(--g);color:#fff}
+.sug{position:absolute;top:100%;left:0;right:0;z-index:5;background:#fff;border-radius:12px;box-shadow:0 6px 20px #0003;max-height:220px;overflow:auto}
+.sug div{padding:12px 14px;border-bottom:1px solid #eee;font-size:14px;cursor:pointer}
+.row{display:flex;gap:10px}
+.alts{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px}
+.alt{flex:none;background:#f1f1ee;color:var(--ink);font-size:13px;padding:10px 12px;font-weight:500;text-align:left}.alt.on{background:var(--g);color:#fff}
+.item{border:1px solid #eee;border-radius:14px;padding:12px;margin-bottom:10px;display:flex;gap:12px;align-items:center;cursor:pointer}
+.pic{width:42px;height:42px;border-radius:50%;background:var(--g2);color:var(--g);display:grid;place-items:center;font-weight:700;flex:none}
+.item .i{flex:1;font-size:14px}.item b{display:block}.item small{display:block;color:var(--mut);margin-top:2px}
+.badge{display:inline-block;background:var(--y);color:#3a2a00;font-size:11px;font-weight:700;border-radius:6px;padding:2px 6px;vertical-align:middle}
+.rt{color:#8a6400;font-size:13px}
+.st{font-size:12px;font-weight:700;border-radius:6px;padding:2px 7px;display:inline-block;background:#eee;color:#555}
+.st.en_attente{background:#fff4d6;color:#7a5600}.st.acceptee,.st.publie{background:var(--g2);color:var(--g)}.st.refusee,.st.annulee,.st.annule{background:#fde8e6;color:var(--r)}.st.en_cours{background:#dbeafe;color:#1e40af}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.acts>*{flex:1 1 40%}
+a.btn{display:block;text-align:center;text-decoration:none;font-weight:700;border-radius:10px;padding:13px;background:var(--g);color:#fff;font-size:15px}
+a.wa{background:#1f9e52}a.sos{background:var(--r)}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;font-size:14px;margin:10px 0}.kv dt{color:var(--mut)}
+h4{font-size:14px;margin:16px 0 8px;color:var(--mut)}
+.modal{position:absolute;inset:0;z-index:1000;background:#0007;display:none;align-items:flex-end}.modal.on{display:flex}
+.modal .card{width:100%;border-radius:20px 20px 0 0;padding:20px 20px calc(20px + var(--sb))}
+.stars{display:flex;gap:4px}.stars button{background:none;color:#ccc;padding:0 4px;font-size:36px}.stars button.on{color:var(--y)}
+#toast{position:absolute;left:16px;right:16px;top:calc(66px + var(--st));z-index:1100;background:var(--ink);color:#fff;border-radius:12px;padding:12px 14px;font-size:14px;opacity:0;transform:translateY(-10px);transition:.25s;pointer-events:none}#toast.on{opacity:1;transform:none}
+.mk{width:28px;height:28px;border-radius:50%;color:#fff;font-weight:700;display:grid;place-items:center;border:2px solid #fff;box-shadow:0 2px 6px #0005;font-size:13px}
+.car{width:32px;height:32px;border-radius:50%;background:#1e40af;border:3px solid #fff;box-shadow:0 0 0 6px #1e40af44}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body><div class="app">
+
+<section id="auth" class="screen on">
+ <div><div class="brand">Yobalé</div><div class="tag">Trouvez quelqu'un qui va là où vous allez.</div></div>
+ <div class="card" id="step1">
+  <div class="seg"><button class="on" data-r="user">Passager</button><button data-r="pro">Pro (conducteur)</button></div>
+  <label for="tel">Numéro de téléphone (identifiant)</label>
+  <div class="phone"><span>+221</span><input id="tel" inputmode="numeric" maxlength="12" placeholder="77 123 45 67" autocomplete="tel-national"></div>
+  <label for="name">Prénom et nom</label><input id="name" maxlength="60" placeholder="Awa Diop" autocomplete="name">
+  <div id="proF" style="display:none;flex-direction:column;gap:12px">
+   <label for="veh">Véhicule</label><select id="veh"></select>
+   <div class="row"><div class="fld"><label for="plate">Immatriculation</label><input id="plate" maxlength="15" placeholder="DK-1234-AB"></div>
+   <div class="fld"><label for="pseats">Places</label><select id="pseats"></select></div></div>
+  </div>
+  <div class="err" id="e1"></div><button id="sendOtp">Continuer</button>
+  <div class="hint" id="modeHint"></div>
+ </div>
+ <div class="card" id="step2" style="display:none">
+  <label for="otp">Code reçu par SMS</label><input id="otp" inputmode="numeric" maxlength="4" placeholder="••••">
+  <div class="hint" id="otpHint"></div><div class="err" id="e2"></div>
+  <button id="verify">Valider</button><button class="ghost" id="back">Changer de numéro</button>
+ </div>
+</section>
+
+<section id="home" class="screen">
+ <div id="map"></div>
+ <div class="topbar"><div class="chip">Yobalé<small id="modeChip"></small></div></div>
+ <div class="sheet" id="sheet"></div>
+ <nav class="nav" id="nav"></nav>
+</section>
+
+<div class="modal" id="modal"><div class="card" id="modalBox"></div></div>
+<div id="toast" role="status"></div>
+</div>
+<script src="lib/leaflet.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body></html>

@@ -1,0 +1,8 @@
+{
+  "appId": "sn.yobale.app",
+  "appName": "Yobalé",
+  "webDir": "www",
+  "backgroundColor": "#0f7a4f",
+  "android": { "allowMixedContent": false },
+  "ios": { "contentInset": "never" }
+}

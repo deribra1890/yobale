@@ -1,0 +1,46 @@
+# Fabrique automatiquement l'application Android sur GitHub (gratuit).
+# Résultat : onglet "Actions" > dernière exécution > "Artifacts" > Yobale-android
+name: Application Android
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v3
+      - run: npm install --no-audit --no-fund
+      - run: npx cap sync android
+      - name: APK de test (à installer directement sur un téléphone)
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      # Pour le Play Store : ajoutez les secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD,
+      # KEY_ALIAS et KEY_PASSWORD (voir LISEZMOI.md). Sinon cette étape est ignorée.
+      - name: Paquet Play Store signé (AAB)
+        if: ${{ env.HAS_KEY == 'true' }}
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        working-directory: android
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $RUNNER_TEMP/upload.jks
+          KEYSTORE_PATH=$RUNNER_TEMP/upload.jks ./gradlew bundleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Yobale-android
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: warn
