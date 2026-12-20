@@ -136,6 +136,7 @@ const Local = {
   async createProfile(p) { const ps = LS.get('profiles', []); const ex = ps.find(x => x.tel === p.tel && !x.demo); const me = { verif: 'aucun', ...(ex || { id: uid(), created_at: nowIso() }), ...p }; LS.set('profiles', [...ps.filter(x => x.id !== me.id), me]); LS.set('me', me); return me; },
   async saveProfile(p) { return this.createProfile(p); },
   async logout() { LS.del('me'); },
+  async deleteAccount() { const id = S.me.id; LS.set('profiles', LS.get('profiles', []).filter(p => p.id !== id)); LS.set('trips', LS.get('trips', []).filter(t => t.driver_id !== id)); LS.set('bookings', LS.get('bookings', []).filter(b => b.passenger_id !== id)); DOCS.forEach(([k]) => LS.del(`doc_${id}_${k}`)); LS.del('me'); },
   async uploadDoc(kind, dataUrl) { LS.set(`doc_${S.me.id}_${kind}`, dataUrl); },
   async docUrl(id, kind) { return LS.get(`doc_${id}_${kind}`, null); },
   async submitDocs() { if (DOCS.some(([k]) => !LS.get(`doc_${S.me.id}_${k}`, null))) throw new Error('Il manque une pièce.'); return this.createProfile({ ...S.me, verif: 'soumis', verif_note: null }); },
@@ -244,6 +245,10 @@ function Remote(sb) {
     markSent: id => q(sb.rpc('mark_code_sent', { p_id: id })),
     renewCode: id => q(sb.rpc('renew_code', { p_id: id })),
     profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats,verif').in('id', ids)) : [],
+    async deleteAccount() {
+      await sb.storage.from('pieces').remove(DOCS.map(([k]) => `${S.me.id}/${k}.jpg`)).catch(() => { });
+      await q(sb.rpc('delete_my_account')); await sb.auth.signOut().catch(() => { }); LS.del('tel'); LS.del('out');
+    },
     async uploadDoc(kind, dataUrl) { const b = await (await fetch(dataUrl)).blob(); await q(sb.storage.from('pieces').upload(`${S.me.id}/${kind}.jpg`, b, { upsert: true, contentType: 'image/jpeg' })); },
     async docUrl(id, kind) { const { data } = await sb.storage.from('pieces').createSignedUrl(`${id}/${kind}.jpg`, 600); return data?.signedUrl || null; },
     async submitDocs() { await q(sb.rpc('submit_docs')); return this.session(); },
@@ -761,8 +766,15 @@ const VIEWS = {
       <h4>Partager Yobalé</h4><div class="acts"><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent('Essaie Yobalé, le covoiturage au Sénégal : ' + appUrl())}" target="_blank" rel="noopener">WhatsApp</a><a class="btn sec" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appUrl())}" target="_blank" rel="noopener">Facebook</a>${installEvt ? '<button id="inst">Installer l\'application</button>' : ''}</div>
       ${sos}
       <h4>Données</h4><p class="hint">${DB.online ? 'En ligne : vos trajets sont partagés avec tous les utilisateurs.' : 'Mode démo : les données restent sur ce téléphone. Les conducteurs « exemple » sont fictifs.'}</p>
-      <button class="ghost" id="lo" style="width:100%;margin-top:12px">Se déconnecter</button><p class="hint" style="text-align:center">Inutile en temps normal : vous restez connecté sur ce téléphone.</p>`);
+      <button class="ghost" id="lo" style="width:100%;margin-top:12px">Se déconnecter</button><p class="hint" style="text-align:center">Inutile en temps normal : vous restez connecté sur ce téléphone.</p>
+      <p class="hint" style="text-align:center;margin-top:14px"><a href="https://yobale.k3dsn.com/confidentialite.html" target="_blank" rel="noopener">Politique de confidentialité</a></p>
+      <button class="ghost" id="delAcc" style="width:100%;color:var(--r);margin-top:4px">Supprimer mon compte</button>`);
     if ($('#myDocs')) $('#myDocs').onclick = () => go('verify');
+    $('#delAcc').onclick = async () => {
+      if (!await ask('Supprimer définitivement votre compte ? Votre profil, vos trajets, vos réservations, vos notes et vos photos de pièces seront effacés. Cette action est irréversible.', 'Supprimer')) return;
+      try { await DB.deleteAccount(); stopLive(); stopPaxLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); toast('Votre compte a été supprimé.'); }
+      catch (e) { toast('Suppression impossible : ' + (e.message || 'réessayez')); }
+    };
     $('#sv').onclick = async () => {
       const name = $('#pn').value.trim(); if (!name) return toast('Indiquez votre nom.');
       const p = { tel: me.tel, role: me.role, name, vehicle: pro ? $('#pv').value : null, plate: pro ? $('#pp').value.trim().toUpperCase() : null, seats: pro ? Math.max(1, Math.min(20, +$('#ps').value || 3)) : null };

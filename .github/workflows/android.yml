@@ -1,5 +1,8 @@
 # Fabrique automatiquement l'application Android sur GitHub (gratuit).
-# Résultat : onglet "Actions" > dernière exécution > "Artifacts" > Yobale-android
+# - Sans secret : APK de test (Yobale.apk) sur la page des versions.
+# - Avec le secret KEYSTORE_PASSWORD (mot de passe choisi par vous, voir LISEZMOI.md) :
+#   clé de signature créée une seule fois (android/upload-keystore.p12), APK signé (mises à jour
+#   sans désinstaller) et paquet Google Play (Yobale.aab).
 name: Application Android
 on:
   push:
@@ -12,7 +15,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     env:
-      HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
+      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+      VERSION_CODE: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,33 +28,39 @@ jobs:
           java-version: 21
       - run: npm install --no-audit --no-fund
       - run: npx cap sync android
-      - name: APK de test (à installer directement sur un téléphone)
-        working-directory: android
-        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-      # Pour le Play Store : ajoutez les secrets KEYSTORE_BASE64, KEYSTORE_PASSWORD,
-      # KEY_ALIAS et KEY_PASSWORD (voir LISEZMOI.md). Sinon cette étape est ignorée.
-      - name: Paquet Play Store signé (AAB)
-        if: ${{ env.HAS_KEY == 'true' }}
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        working-directory: android
+      - name: Clé de signature (créée une seule fois, protégée par votre mot de passe)
+        if: ${{ env.KEYSTORE_PASSWORD != '' }}
         run: |
-          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > $RUNNER_TEMP/upload.jks
-          KEYSTORE_PATH=$RUNNER_TEMP/upload.jks ./gradlew bundleRelease --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Yobale-android
-          path: |
-            android/app/build/outputs/apk/debug/*.apk
-            android/app/build/outputs/bundle/release/*.aab
-          if-no-files-found: warn
-      # Lien de téléchargement direct : https://github.com/<compte>/yobale/releases/latest/download/Yobale.apk
-      - name: Publier l'APK (lien de téléchargement)
+          if [ ! -f android/upload-keystore.p12 ]; then
+            keytool -genkeypair -storetype PKCS12 -keystore android/upload-keystore.p12 -alias yobale \
+              -keyalg RSA -keysize 4096 -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
+              -dname "CN=Yobale, O=Yobale, L=Dakar, C=SN"
+            git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add android/upload-keystore.p12
+            git commit -m "Clé de signature Yobalé (protégée par mot de passe)"
+            git push
+          fi
+      - name: APK et paquet Google Play signés
+        if: ${{ env.KEYSTORE_PASSWORD != '' }}
+        working-directory: android
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/android/upload-keystore.p12
+          KEY_ALIAS: yobale
+          KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk ../Yobale.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../Yobale.aab
+      - name: APK de test (sans clé de signature)
+        if: ${{ env.KEYSTORE_PASSWORD == '' }}
+        working-directory: android
+        run: chmod +x gradlew && ./gradlew assembleDebug --no-daemon && cp app/build/outputs/apk/debug/app-debug.apk ../Yobale.apk
+      # Liens : https://github.com/<compte>/yobale/releases/download/apk/Yobale.apk (et Yobale.aab pour le Play Store)
+      - name: Publier les fichiers (lien de téléchargement)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk Yobale.apk
+          FILES="Yobale.apk"; [ -f Yobale.aab ] && FILES="$FILES Yobale.aab"
           gh release delete apk --yes --cleanup-tag || true
-          gh release create apk Yobale.apk --title "Yobalé – Android" --notes "Ouvrez Yobale.apk sur un téléphone Android pour installer l'application." --latest
+          gh release create apk $FILES --title "Yobalé – Android (version ${VERSION_CODE})" --notes "Ouvrez Yobale.apk sur un téléphone Android pour installer l'application. Yobale.aab : paquet à envoyer sur Google Play." --latest
