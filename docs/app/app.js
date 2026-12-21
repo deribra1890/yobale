@@ -789,7 +789,7 @@ const VIEWS = {
       try { S.me = await DB.saveProfile({ ...me, ...p }); toast('Profil enregistré.'); } catch (e) { toast('Erreur : ' + e.message); }
     };
     if ($('#inst')) $('#inst').onclick = async () => { installEvt.prompt(); installEvt = null; };
-    $('#lo').onclick = async () => { await DB.logout(); stopLive(); stopPaxLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); };
+    $('#lo').onclick = async () => { if (!await ask('Se déconnecter ? Pour revenir, il faudra un nouveau code de sécurité' + (isAdmin(S.me) ? ' ou votre clé de secours' : '') + '.', 'Se déconnecter')) return; await DB.logout(); stopLive(); stopPaxLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); };
   }
 };
 
