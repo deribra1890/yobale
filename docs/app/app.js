@@ -136,6 +136,7 @@ const Local = {
   async createProfile(p) { const ps = LS.get('profiles', []); const ex = ps.find(x => x.tel === p.tel && !x.demo); const me = { verif: 'aucun', ...(ex || { id: uid(), created_at: nowIso() }), ...p }; LS.set('profiles', [...ps.filter(x => x.id !== me.id), me]); LS.set('me', me); return me; },
   async saveProfile(p) { return this.createProfile(p); },
   async logout() { LS.del('me'); },
+  async adminRecovery() { return String(Math.floor(10000000 + Math.random() * 89999999)); },
   async deleteAccount() { const id = S.me.id; LS.set('profiles', LS.get('profiles', []).filter(p => p.id !== id)); LS.set('trips', LS.get('trips', []).filter(t => t.driver_id !== id)); LS.set('bookings', LS.get('bookings', []).filter(b => b.passenger_id !== id)); DOCS.forEach(([k]) => LS.del(`doc_${id}_${k}`)); LS.del('me'); },
   async uploadDoc(kind, dataUrl) { LS.set(`doc_${S.me.id}_${kind}`, dataUrl); },
   async docUrl(id, kind) { return LS.get(`doc_${id}_${kind}`, null); },
@@ -245,6 +246,7 @@ function Remote(sb) {
     markSent: id => q(sb.rpc('mark_code_sent', { p_id: id })),
     renewCode: id => q(sb.rpc('renew_code', { p_id: id })),
     profiles: ids => ids.length ? q(sb.from('profiles').select('id,name,tel,role,vehicle,plate,seats,verif').in('id', ids)) : [],
+    adminRecovery: () => q(sb.rpc('set_admin_recovery')),
     async deleteAccount() {
       await sb.storage.from('pieces').remove(DOCS.map(([k]) => `${S.me.id}/${k}.jpg`)).catch(() => { });
       await q(sb.rpc('delete_my_account')); await sb.auth.signOut().catch(() => { }); LS.del('tel'); LS.del('out');
@@ -333,13 +335,13 @@ $('#sendOtp').onclick = async () => {
 $('#resend').onclick = async () => { try { await sendCode(); toast('Nouveau code envoyé.'); } catch (e) { err(2, codeErr(e)); } };
 $('#back').onclick = () => step(1);
 async function checkCode() {
-  const c = $('#otp').value.replace(/\D/g, ''); if (c.length < 6) return err(2, 'Entrez les 6 chiffres du code.');
+  const c = $('#otp').value.replace(/\D/g, ''); if (c.length < 6) return err(2, 'Entrez les 6 chiffres du code (ou les 8 chiffres de votre clé de secours admin).');
   const b = $('#verify'); b.disabled = true; err(2);
   try { afterVerify(await DB.verify(authTel, c)); } catch (e) { err(2, e.message === 'bad' ? 'Code incorrect ou expiré.' : codeErr(e)); }
   b.disabled = false;
 }
 $('#verify').onclick = checkCode;
-$('#otp').oninput = () => { if ($('#otp').value.replace(/\D/g, '').length === 6) checkCode(); };
+let otpT; $('#otp').oninput = () => { clearTimeout(otpT); const n = $('#otp').value.replace(/\D/g, '').length; if (n === 8) checkCode(); else if (n === 6) otpT = setTimeout(checkCode, 1500); };
 function afterVerify(me) { if (me && !me.__new) return start(me); authTel = me?.tel || authTel; step(3); $('#name').focus(); }
 $('#createP').onclick = async () => {
   const p = { tel: authTel, role, name: $('#name').value.trim(), vehicle: role === 'pro' ? $('#veh').value : null, plate: role === 'pro' ? $('#plate').value.trim().toUpperCase() : null, seats: role === 'pro' ? +$('#pseats').value : null };
@@ -762,6 +764,7 @@ const VIEWS = {
       <div class="fld"><label for="pn">Prénom et nom</label><input id="pn" maxlength="60" value="${esc(me.name || '')}"></div>
       ${pro ? `<div class="fld"><label for="pv">Véhicule</label><select id="pv">${CARS.map(c => `<option ${c === me.vehicle ? 'selected' : ''}>${c}</option>`).join('')}</select></div><div class="row"><div class="fld"><label for="pp">Immatriculation</label><input id="pp" maxlength="15" value="${esc(me.plate || '')}"></div><div class="fld"><label for="ps">Places</label><input id="ps" type="number" min="1" max="20" value="${me.seats || 3}"></div></div>` : ''}
       <button id="sv" style="width:100%">Enregistrer</button>
+      ${isAdmin(me) ? '<h4>Administrateur</h4><div class="item" id="admKey"><div class="pic">#</div><div class="i"><b>Clé de secours</b><small>Pour vous reconnecter seul (nouveau téléphone, réinstallation) : tapez-la à la place du code.</small></div></div>' : ''}
       ${pro ? `<h4>Sécurité</h4><div class="item" id="myDocs">${pic({ name: '✓' })}<div class="i"><b>Mes pièces <span class="st ${me.verif === 'valide' ? 'acceptee' : me.verif === 'refuse' ? 'refusee' : 'en_attente'}">${VERIF[me.verif || 'aucun']}</span></b><small>Permis, carte grise, photo d'identité</small></div></div>` : ''}
       <h4>Partager Yobalé</h4><div class="acts"><a class="btn wa" href="https://wa.me/?text=${encodeURIComponent('Essaie Yobalé, le covoiturage au Sénégal : ' + appUrl())}" target="_blank" rel="noopener">WhatsApp</a><a class="btn sec" href="https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(appUrl())}" target="_blank" rel="noopener">Facebook</a>${installEvt ? '<button id="inst">Installer l\'application</button>' : ''}</div>
       ${sos}
@@ -770,6 +773,11 @@ const VIEWS = {
       <p class="hint" style="text-align:center;margin-top:14px"><a href="https://yobale.k3dsn.com/confidentialite.html" target="_blank" rel="noopener">Politique de confidentialité</a></p>
       <button class="ghost" id="delAcc" style="width:100%;color:var(--r);margin-top:4px">Supprimer mon compte</button>`);
     if ($('#myDocs')) $('#myDocs').onclick = () => go('verify');
+    if ($('#admKey')) $('#admKey').onclick = async () => {
+      if (!await ask('Créer une nouvelle clé de secours ? L\'ancienne ne fonctionnera plus.', 'Créer')) return;
+      try { const k = await DB.adminRecovery(); modal(`<h3>Votre clé de secours</h3><p class="otp" style="margin:14px 0;font-size:34px;letter-spacing:6px">${esc(k.replace(/(\d{4})(\d{4})/, '$1 $2'))}</p><p class="hint" style="margin-bottom:12px">Notez-la sur papier et gardez-la secrète. Pour vous reconnecter : entrez votre numéro, touchez « Recevoir le code », puis tapez ces 8 chiffres. Elle ne sera plus affichée.</p><button id="kOk" style="width:100%">C'est noté</button>`); $('#kOk').onclick = closeModal; }
+      catch (e) { toast('Impossible : ' + (e.message || 'réessayez')); }
+    };
     $('#delAcc').onclick = async () => {
       if (!await ask('Supprimer définitivement votre compte ? Votre profil, vos trajets, vos réservations, vos notes et vos photos de pièces seront effacés. Cette action est irréversible.', 'Supprimer')) return;
       try { await DB.deleteAccount(); stopLive(); stopPaxLive(); clearInterval(pollT); S.me = null; snap = {}; $('#home').classList.remove('on'); $('#auth').classList.add('on'); step(1); toast('Votre compte a été supprimé.'); }
