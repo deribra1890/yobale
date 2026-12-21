@@ -28,6 +28,12 @@ jobs:
           java-version: 21
       - run: npm install --no-audit --no-fund
       - run: npx cap sync android
+      - name: Version web / iPhone (yobale.k3dsn.com/app)
+        run: |
+          rm -rf docs/app && mkdir -p docs/app && cp -r www/. docs/app/ && rm -f docs/app/supabase.sql
+          git config user.name "github-actions[bot]"; git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/app
+          if ! git diff --cached --quiet; then git commit -m "Version web / iPhone mise à jour"; git pull --rebase origin main && git push; fi
       - name: Clé de signature (créée une seule fois, protégée par votre mot de passe)
         if: ${{ env.KEYSTORE_PASSWORD != '' }}
         run: |

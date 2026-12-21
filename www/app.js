@@ -915,6 +915,13 @@ if (!NATIVE && 'serviceWorker' in navigator && location.protocol === 'https:') n
 
 (async () => {
   await initDB();
+  // iPhone dans Safari : expliquer comment installer Yobalé sur l'écran d'accueil
+  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (iOS && !NATIVE && !navigator.standalone) {
+    const d = document.createElement('div'); d.className = 'card ios-tip';
+    d.innerHTML = '<b>Installer Yobalé sur votre iPhone</b><span>Dans Safari, touchez <b>Partager</b> (carré avec une flèche), puis <b>Sur l\'écran d\'accueil</b>. Yobalé s\'ouvrira ensuite comme une application.</span>';
+    $('#auth').append(d);
+  }
   $('#modeHint').textContent = DB.online ? '' : 'Mode démo : aucune vraie donnée partagée, des conducteurs fictifs servent d\'exemple.';
   try { const me = await DB.session(); if (me && me.__new) { authTel = me.tel; step(3); } else if (me) start(me); } catch (e) { }
 })();
